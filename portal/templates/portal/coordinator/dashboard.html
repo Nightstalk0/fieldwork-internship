@@ -36,21 +36,27 @@
   </div>
   {% if is_admin %}
   <div class="metric">
-    <span>Admin approvals</span>
+    <span><i class="metric-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/></svg></i>Admin approvals</span>
     <strong>{{ pending_worksite_request_count|add:pending_face_reenrollment_count }}</strong>
-    <small>Worksite and face requests</small>
+    <small><a href="{% url 'portal:admin_approvals' %}">Worksite and face requests</a></small>
   </div>
   {% endif %}
 </section>
-<section class="quick-links">
-  <a href="{% url 'portal:dtr_queue' %}">Review attendance <span>→</span></a>
-  <a href="{% url 'portal:coordinator_dtr_summary' %}">Intern DTR summaries <span>→</span></a>
-  <a href="{% url 'portal:coordinator_daily_reports' %}">Review daily reports <span>→</span></a>
-  <a href="{% url 'portal:coordinator_external_worksites' %}">Assign external worksite locations <span>→</span></a>
-  <a href="{% url 'portal:coordinator_face_enrollment' %}">Manage face enrollment <span>→</span></a>
-  {% if is_admin %}
-  <a href="{% url 'portal:admin_approvals' %}">Review admin approval requests <span>→</span></a>
-  <a href="{% url 'portal:admin_daily_reports' %}">Browse all intern journals <span>→</span></a>
-  {% endif %}
+<section class="panel">
+  <div class="section-heading">
+    <h2>Quick actions</h2>
+    <span class="muted">Jump straight to active review queues and records</span>
+  </div>
+  <div class="quick-links">
+    <a href="{% url 'portal:dtr_queue' %}">Review attendance <span>→</span></a>
+    <a href="{% url 'portal:coordinator_dtr_summary' %}">Intern DTR summaries <span>→</span></a>
+    <a href="{% url 'portal:coordinator_daily_reports' %}">Review daily reports <span>→</span></a>
+    <a href="{% url 'portal:coordinator_external_worksites' %}">Assign external worksite locations <span>→</span></a>
+    <a href="{% url 'portal:coordinator_face_enrollment' %}">Manage face enrollment <span>→</span></a>
+    {% if is_admin %}
+    <a href="{% url 'portal:admin_approvals' %}">Review admin approval requests <span>→</span></a>
+    <a href="{% url 'portal:admin_daily_reports' %}">Browse all intern journals <span>→</span></a>
+    {% endif %}
+  </div>
 </section>
 {% endblock %}

@@ -2,9 +2,19 @@
 {% block title %}Company Partner Registration | Fieldwork{% endblock %}
 {% block content %}
 <section class="auth-layout register-layout">
-  <div class="auth-copy register-copy"><p class="eyebrow">COMPANY PARTNERS</p><h1>Build the next step into your work.</h1><p>Connect your organization with interns and admins in one shared workspace.</p></div>
+  <div class="auth-copy register-copy">
+    <p class="eyebrow">COMPANY PARTNERS</p>
+    <h1>Build the next step into your work.</h1>
+    <p class="auth-lead">Connect your organization with interns and admins in one shared workspace.</p>
+    <ul class="auth-highlights" aria-label="Host organization features">
+      <li><span class="auth-highlight-dot" aria-hidden="true"></span><span>Monitor intern attendance &amp; worksite check-ins</span></li>
+      <li><span class="auth-highlight-dot" aria-hidden="true"></span><span>Review daily journals and weekly DTR summaries</span></li>
+      <li><span class="auth-highlight-dot" aria-hidden="true"></span><span>Export verified attendance logs anytime</span></li>
+    </ul>
+  </div>
   <div class="auth-panel register-panel">
     <h2>Register your company</h2>
+    <p class="muted">Create a host organization partner account.</p>
     <form method="post" class="stack-form">
       {% csrf_token %}
       {{ form.non_field_errors }}
@@ -29,9 +39,11 @@
       </div>
       {% endif %}
       {% endfor %}
-      <button class="button button-primary" type="submit">Create company account</button>
+      <button class="button button-primary button-block" type="submit">Create company account</button>
     </form>
-    <p class="form-footnote">Already registered? <a href="{% url 'accounts:login' %}">Sign in to Fieldwork</a></p>
+    <div class="auth-panel-footer">
+      <p class="form-footnote">Already registered? <a href="{% url 'accounts:login' %}">Sign in to Fieldwork</a></p>
+    </div>
   </div>
 </section>
 {% endblock %}

@@ -10,29 +10,37 @@
 </div>
 <section class="panel">
   <form method="get" class="dtr-filter-form">
-    <label for="directory-search">Search name, email, or student ID</label>
-    <input id="directory-search" type="search" name="q" value="{{ search }}" placeholder="Name, email, student ID">
-    <label for="directory-role">Role</label>
-    <select id="directory-role" name="role">
-      <option value="">All roles</option>
-      {% for value, label in role_choices %}
-      <option value="{{ value }}"{% if selected_role == value %} selected{% endif %}>{{ label }}</option>
-      {% endfor %}
-    </select>
-    <label for="directory-placement">Placement type</label>
-    <select id="directory-placement" name="placement">
-      <option value="">All placements</option>
-      {% for value, label in placement_choices %}
-      <option value="{{ value }}"{% if selected_placement == value %} selected{% endif %}>{{ label }}</option>
-      {% endfor %}
-    </select>
-    <label for="directory-face">Face enrollment</label>
-    <select id="directory-face" name="face">
-      <option value="">All statuses</option>
-      {% for value, label in face_choices %}
-      <option value="{{ value }}"{% if selected_face == value %} selected{% endif %}>{{ label }}</option>
-      {% endfor %}
-    </select>
+    <div class="filter-field">
+      <label for="directory-search">Search name, email, or student ID</label>
+      <input id="directory-search" type="search" name="q" value="{{ search }}" placeholder="Name, email, student ID">
+    </div>
+    <div class="filter-field">
+      <label for="directory-role">Role</label>
+      <select id="directory-role" name="role">
+        <option value="">All roles</option>
+        {% for value, label in role_choices %}
+        <option value="{{ value }}"{% if selected_role == value %} selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="filter-field">
+      <label for="directory-placement">Placement type</label>
+      <select id="directory-placement" name="placement">
+        <option value="">All placements</option>
+        {% for value, label in placement_choices %}
+        <option value="{{ value }}"{% if selected_placement == value %} selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="filter-field">
+      <label for="directory-face">Face enrollment</label>
+      <select id="directory-face" name="face">
+        <option value="">All statuses</option>
+        {% for value, label in face_choices %}
+        <option value="{{ value }}"{% if selected_face == value %} selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
     <button class="button button-primary" type="submit">Apply filters</button>
   </form>
 </section>

@@ -22,12 +22,14 @@
     <span id="camera-status" class="muted" aria-live="polite">Use a secure browser connection and ensure the intern is present.</span>
   </div>
   <video id="camera-preview" aria-label="Intern camera preview" autoplay muted playsinline width="480" height="360" style="max-width: 100%; height: auto;" hidden></video>
-  <form method="post" id="enroll-form">
+  <form method="post" id="enroll-form" class="stack-form">
     {% csrf_token %}
     <input type="hidden" name="action" value="enroll">
     <input type="hidden" name="face_image" id="face-image">
-    <label><input type="checkbox" name="consent_confirmed" required> I confirm that this intern was informed about face verification, understands it is required for time-in/time-out, and consents to encrypted attendance images being reviewed by authorized company/admin staff and deleted after 30 days.</label>
-    <button class="button button-primary" id="enroll-button" type="submit" disabled>Capture and save enrollment</button>
+    <label class="consent-checkbox"><input type="checkbox" name="consent_confirmed" required><span>I confirm that this intern was informed about face verification, understands it is required for time-in/time-out, and consents to encrypted attendance images being reviewed by authorized company/admin staff and deleted after 30 days.</span></label>
+    <div class="form-actions">
+      <button class="button button-primary" id="enroll-button" type="submit" disabled>Capture and save enrollment</button>
+    </div>
   </form>
 </section>
 <section class="panel">

@@ -12,10 +12,12 @@
 <section class="panel">
   <div class="section-heading"><h2>Pending face enrollment submissions</h2><span class="muted">{{ face_submissions|length }} pending</span></div>
   {% for item in face_submissions %}
-  <article class="weekly-report-entry">
-    <h3>{{ item.intern.user.get_full_name|default:item.intern.user.username }}{% if item.intern.student_id %} · {{ item.intern.student_id }}{% endif %}</h3>
-    <p>Submitted {{ item.submitted_at|date:"M j, Y H:i" }}</p>
-    <div class="clock-actions">
+  <article class="weekly-report-entry approval-card">
+    <div class="approval-card-header">
+      <h3>{{ item.intern.user.get_full_name|default:item.intern.user.username }}{% if item.intern.student_id %} · {{ item.intern.student_id }}{% endif %}</h3>
+      <span class="muted">Submitted {{ item.submitted_at|date:"M j, Y H:i" }}</span>
+    </div>
+    <div class="approval-actions-grid">
       <form method="post">{% csrf_token %}<input type="hidden" name="request_id" value="{{ item.pk }}"><button class="button button-primary" type="submit" name="action" value="approve_face_submission">Approve enrollment</button></form>
       <form method="post" class="stack-form">{% csrf_token %}<input type="hidden" name="request_id" value="{{ item.pk }}">
         <label for="face-reject-reason-{{ item.pk }}">Reason for rejection</label>
@@ -34,11 +36,13 @@
 <section class="panel">
   <div class="section-heading"><h2>Face re-registration requests</h2><span class="muted">{{ face_requests|length }} pending</span></div>
   {% for item in face_requests %}
-  <article class="weekly-report-entry">
-    <h3>{{ item.intern.user.get_full_name|default:item.intern.user.username }}{% if item.intern.student_id %} · {{ item.intern.student_id }}{% endif %}</h3>
+  <article class="weekly-report-entry approval-card">
+    <div class="approval-card-header">
+      <h3>{{ item.intern.user.get_full_name|default:item.intern.user.username }}{% if item.intern.student_id %} · {{ item.intern.student_id }}{% endif %}</h3>
+      <span class="muted">Requested {{ item.created_at|date:"M j, Y H:i" }}</span>
+    </div>
     <p>{{ item.reason }}</p>
-    <p class="muted">Requested {{ item.created_at|date:"M j, Y H:i" }}</p>
-    <div class="clock-actions">
+    <div class="approval-actions-grid">
       <form method="post">{% csrf_token %}<input type="hidden" name="request_id" value="{{ item.pk }}"><button class="button button-primary" type="submit" name="action" value="approve_face_reset">Approve Reset</button></form>
       <form method="post" class="stack-form">{% csrf_token %}<input type="hidden" name="request_id" value="{{ item.pk }}">
         <label for="face-request-reason-{{ item.pk }}">Reason for rejection</label>

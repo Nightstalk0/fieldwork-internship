@@ -22,13 +22,15 @@
   </div>
   {% if academic_periods %}
   <form method="get" class="dtr-filter-form">
-    <label for="dtr-period-filter">Academic period</label>
-    <select id="dtr-period-filter" name="period">
-      <option value="all"{% if not selected_academic_period %} selected{% endif %}>All periods</option>
-      {% for period in academic_periods %}
-      <option value="{{ period.pk }}"{% if selected_academic_period.pk == period.pk %} selected{% endif %}>{{ period.display_label }}</option>
-      {% endfor %}
-    </select>
+    <div class="filter-field">
+      <label for="dtr-period-filter">Academic period</label>
+      <select id="dtr-period-filter" name="period">
+        <option value="all"{% if not selected_academic_period %} selected{% endif %}>All periods</option>
+        {% for period in academic_periods %}
+        <option value="{{ period.pk }}"{% if selected_academic_period.pk == period.pk %} selected{% endif %}>{{ period.display_label }}</option>
+        {% endfor %}
+      </select>
+    </div>
     <button class="button button-secondary" type="submit">Apply filter</button>
   </form>
   {% else %}

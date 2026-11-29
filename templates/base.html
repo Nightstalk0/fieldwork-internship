@@ -4,12 +4,16 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#48263F">
   <link rel="icon" href="{% static 'favicon.svg' %}" type="image/svg+xml">
   <title>{% block title %}Fieldwork | Internship Management{% endblock %}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap">
   <link rel="stylesheet" href="{% static 'css/portal.css' %}">
   {% block head %}{% endblock %}
 </head>
-<body{% if request.user.is_authenticated %} class="is-authenticated{% if request.user.role == 'company' %} is-company{% endif %}{% if is_admin %} is-admin{% endif %}"{% endif %}>
+<body class="{% if request.user.is_authenticated %}is-authenticated{% if request.user.role == 'company' %} is-company{% endif %}{% if is_admin %} is-admin{% endif %}{% else %}is-guest{% endif %}">
   <header class="topbar{% if request.user.is_authenticated %} sidebar{% endif %}">
     <div class="sidebar-brand-row">
       <a class="brand" href="{% url 'portal:dashboard' %}">
@@ -53,13 +57,16 @@
       <div class="user-menu">
         <div class="profile-summary">
           <span class="profile-avatar" aria-hidden="true">{{ request.user.get_full_name|default:request.user.username|slice:":1"|upper }}</span>
-          <span class="profile-name">{{ request.user.get_full_name|default:request.user.username }}</span>
+          <div class="profile-meta">
+            <span class="profile-name">{{ request.user.get_full_name|default:request.user.username }}</span>
+            <span class="profile-role">{% if is_admin %}Administrator{% elif request.user.role == 'company' %}Host Organization{% else %}Intern{% endif %}</span>
+          </div>
         </div>
         <form method="post" action="{% url 'accounts:logout' %}">{% csrf_token %}<button class="text-button" type="submit"><svg class="nav-icon" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 17l5-5-5-5M15 12H3M12 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6"/></svg>Sign out</button></form>
       </div>
     </div>
     {% else %}
-    <nav class="main-nav guest-nav" aria-label="Account navigation"><a href="{% url 'accounts:login' %}">Sign in</a><a href="{% url 'accounts:register' %}">Create account</a></nav>
+    <nav class="main-nav guest-nav" aria-label="Account navigation"><a href="{% url 'accounts:login' %}" {% if request.resolver_match.url_name == 'login' %}class="guest-nav-active"{% endif %}>Sign in</a><a class="guest-nav-cta" href="{% url 'accounts:register' %}">Create account</a></nav>
     {% endif %}
   </header>
   {% if request.user.is_authenticated %}<button class="sidebar-backdrop" type="button" aria-label="Close navigation menu" tabindex="-1"></button>{% endif %}
@@ -70,7 +77,7 @@
         <span class="portal-header-kicker">Richwell Colleges, Incorporated</span>
         <strong>Fieldwork Internship Management</strong>
       </div>
-      <time datetime="{% now 'Y-m-d' %}">{% now "M j, Y" %}</time>
+      <time class="portal-date-pill" datetime="{% now 'Y-m-d' %}"><svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></svg>{% now "M j, Y" %}</time>
     </header>
     {% endif %}
     <main class="page-shell">

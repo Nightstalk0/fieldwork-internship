@@ -2,7 +2,16 @@
 {% block title %}Create intern account | Fieldwork{% endblock %}
 {% block content %}
 <section class="auth-layout register-layout">
-  <div class="auth-copy register-copy"><p class="eyebrow">GET STARTED</p><h1>Build the next step into your work.</h1><p>One shared workspace for interns and their host organizations.</p></div>
+  <div class="auth-copy register-copy">
+    <p class="eyebrow">GET STARTED</p>
+    <h1>Build the next step into your work.</h1>
+    <p class="auth-lead">One shared workspace for interns and their host organizations.</p>
+    <ul class="auth-highlights" aria-label="Registration highlights">
+      <li><span class="auth-highlight-dot" aria-hidden="true"></span><span>Track your 486-hour OJT completion in real time</span></li>
+      <li><span class="auth-highlight-dot" aria-hidden="true"></span><span>Enroll your worksite geofence &amp; face profile</span></li>
+      <li><span class="auth-highlight-dot" aria-hidden="true"></span><span>Submit daily journals &amp; download DTR PDFs</span></li>
+    </ul>
+  </div>
   <div class="auth-panel register-panel">
     <h2>Create intern account</h2>
     <p class="muted">Intern accounts are registered under Richwell Colleges, Incorporated.</p>
@@ -35,10 +44,12 @@
         {% endif %}
         {% endfor %}
       </div>
-      <button class="button button-primary" type="submit">Create intern account</button>
+      <button class="button button-primary button-block" type="submit">Create intern account</button>
     </form>
-    <p class="form-footnote">Already registered? <a href="{% url 'accounts:login' %}">Sign in</a></p>
-    <p class="form-footnote">Registering a host organization? <a href="{% url 'accounts:company_register' %}">Use the Company Partner registration page</a>.</p>
+    <div class="auth-panel-footer">
+      <p class="form-footnote">Already registered? <a href="{% url 'accounts:login' %}">Sign in</a></p>
+      <p class="form-footnote">Registering a host organization? <a href="{% url 'accounts:company_register' %}">Use the Company Partner registration page</a>.</p>
+    </div>
   </div>
 </section>
 {% endblock %}

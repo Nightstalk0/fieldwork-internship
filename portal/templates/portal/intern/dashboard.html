@@ -7,6 +7,10 @@
     <h1>Welcome, {{ request.user.first_name|default:request.user.username }}</h1>
     <p class="muted">Attendance and daily reports in one place.</p>
   </div>
+  <div class="heading-actions">
+    <a class="button button-primary" href="{% url 'portal:attendance' %}">Open attendance</a>
+    <a class="button button-secondary" href="{% url 'portal:daily_report' %}">Daily report</a>
+  </div>
 </div>
 <section class="metric-grid">
   <div class="metric">
@@ -17,6 +21,7 @@
   <div class="metric">
     <span><i class="metric-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></i> Approved hours</span>
     <strong>{{ completed_hours }}</strong>
+    <progress class="metric-progress" max="486" value="{{ completed_hours }}" aria-label="OJT hours progress"></progress>
     <small>of 486 rendered OJT hours · {{ completion_percent }}% complete</small>
   </div>
   <div class="metric">

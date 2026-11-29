@@ -29,21 +29,27 @@
           <td>{% if not log.clock_out %}<span class="status status-neutral">Not recorded</span>{% elif log.time_out_approved %}<span class="status status-good">Approved</span>{% else %}<span class="status">Pending</span>{% endif %}</td>
           <td>
             {% for capture in log.face_captures.all %}
-            <div>
-              <strong>{{ capture.get_event_display }}</strong> at {{ capture.captured_at|date:"H:i:s" }} · {{ capture.get_face_status_display }}
-              {% if capture.face_score != None %}({{ capture.face_score|floatformat:3 }}){% endif %}
-              {% if capture.latitude != None and capture.longitude != None %}· Location {{ capture.latitude }}, {{ capture.longitude }}{% endif %}
-              {% if capture.location_status == 'inside' %}<span class="status status-good">Within worksite radius</span>{% elif capture.location_status == 'unknown' %}<span class="status status-neutral">Location status not recorded</span>{% else %}<span class="status">Location exception: {{ capture.get_location_status_display }}</span>{% endif %}
-              {% if capture.distance_meters != None %}· {{ capture.distance_meters|floatformat:0 }} m away (allowed {{ capture.allowed_radius_meters }} m){% endif %}
-              {% if capture.location_reason %}<p><strong>Intern explanation:</strong> {{ capture.location_reason }}</p>{% endif %}
-              · {{ capture.get_review_status_display }}
-              {% if capture.encrypted_image and capture.image_expires_at > now %}
-              <a href="{% url 'portal:attendance_face_capture_image' capture.pk %}" target="_blank" rel="noopener noreferrer">View capture</a>
-              {% elif capture.image_expires_at <= now %}<span class="muted">Image expired</span>{% else %}<span class="muted">No valid image</span>{% endif %}
+            <div class="capture-item">
+              <div class="capture-item-head">
+                <strong>{{ capture.get_event_display }}</strong>
+                <span class="muted">at {{ capture.captured_at|date:"H:i:s" }} · {{ capture.get_face_status_display }}{% if capture.face_score != None %} ({{ capture.face_score|floatformat:3 }}){% endif %}</span>
+              </div>
+              <div class="capture-item-meta">
+                {% if capture.location_status == 'inside' %}<span class="status status-good">Within worksite radius</span>{% elif capture.location_status == 'unknown' %}<span class="status status-neutral">Location status not recorded</span>{% else %}<span class="status status-risk">Location exception: {{ capture.get_location_status_display }}</span>{% endif %}
+                {% if capture.distance_meters != None %}<span class="muted">{{ capture.distance_meters|floatformat:0 }} m away (allowed {{ capture.allowed_radius_meters }} m)</span>{% endif %}
+                {% if capture.latitude != None and capture.longitude != None %}<span class="muted">Location {{ capture.latitude }}, {{ capture.longitude }}</span>{% endif %}
+              </div>
+              {% if capture.location_reason %}<p class="capture-reason"><strong>Intern explanation:</strong> {{ capture.location_reason }}</p>{% endif %}
+              <div class="capture-item-foot">
+                <span class="muted">{{ capture.get_review_status_display }}</span>
+                {% if capture.encrypted_image and capture.image_expires_at > now %}
+                <a class="button button-small button-secondary" href="{% url 'portal:attendance_face_capture_image' capture.pk %}" target="_blank" rel="noopener noreferrer">View capture</a>
+                {% elif capture.image_expires_at <= now %}<span class="muted">Image expired</span>{% else %}<span class="muted">No valid image</span>{% endif %}
+              </div>
               {% if capture.review_status == 'pending' %}
-              <form method="post" action="{% url 'portal:review_attendance_face_capture' capture.pk %}">
+              <form method="post" action="{% url 'portal:review_attendance_face_capture' capture.pk %}" class="capture-actions">
                 {% csrf_token %}
-                <button class="button button-small" type="submit" name="action" value="approve">Approve {{ capture.get_event_display|lower }}</button>
+                <button class="button button-small button-primary" type="submit" name="action" value="approve">Approve {{ capture.get_event_display|lower }}</button>
                 <button class="button button-small button-secondary" type="submit" name="action" value="reject">Reject {{ capture.get_event_display|lower }}</button>
               </form>
               {% elif capture.reviewed_by %}<small class="muted">Reviewed by {{ capture.reviewed_by.get_full_name|default:capture.reviewed_by.username }}</small>{% endif %}
@@ -51,10 +57,10 @@
             {% empty %}<span class="muted">No captures</span>{% endfor %}
           </td>
           <td>
-            <form method="post" action="{% url 'portal:company_approve_dtr' log.id %}">
+            <form method="post" action="{% url 'portal:company_approve_dtr' log.id %}" class="capture-actions">
               {% csrf_token %}
-              {% if log.clock_in and not log.time_in_approved and not log.pending_time_in_face_capture %}<button class="button button-small" type="submit" name="event" value="time_in">Approve time in</button>{% endif %}
-              {% if log.clock_out and not log.time_out_approved and not log.pending_time_out_face_capture %}<button class="button button-small" type="submit" name="event" value="time_out">Approve time out</button>{% endif %}
+              {% if log.clock_in and not log.time_in_approved and not log.pending_time_in_face_capture %}<button class="button button-small button-primary" type="submit" name="event" value="time_in">Approve time in</button>{% endif %}
+              {% if log.clock_out and not log.time_out_approved and not log.pending_time_out_face_capture %}<button class="button button-small button-primary" type="submit" name="event" value="time_out">Approve time out</button>{% endif %}
             </form>
             {% if not log.clock_in and not log.clock_out %}<small class="approval-requirement">Waiting for time in and time out.</small>{% endif %}
           </td>

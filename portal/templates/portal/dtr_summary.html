@@ -11,30 +11,38 @@
 </div>
 <section class="panel">
   <form method="get" class="dtr-filter-form">
-    <label for="dtr-search">Search name or student ID</label>
-    <input id="dtr-search" type="search" name="q" value="{{ search }}" placeholder="Name, username, or ID">
-    <label for="dtr-placement">Placement type</label>
-    <select id="dtr-placement" name="placement">
-      <option value="">All placements</option>
-      {% for value, label in placement_choices %}
-      <option value="{{ value }}"{% if selected_placement == value %} selected{% endif %}>{{ label }}</option>
-      {% endfor %}
-    </select>
+    <div class="filter-field">
+      <label for="dtr-search">Search name or student ID</label>
+      <input id="dtr-search" type="search" name="q" value="{{ search }}" placeholder="Name, username, or ID">
+    </div>
+    <div class="filter-field">
+      <label for="dtr-placement">Placement type</label>
+      <select id="dtr-placement" name="placement">
+        <option value="">All placements</option>
+        {% for value, label in placement_choices %}
+        <option value="{{ value }}"{% if selected_placement == value %} selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
     {% if is_coordinator %}
-    <label for="dtr-external-host">External company</label>
-    <select id="dtr-external-host" name="host">
-      <option value="">All external companies</option>
-      {% for host in external_hosts %}
-      <option value="{{ host }}"{% if selected_host == host %} selected{% endif %}>{{ host }}</option>
-      {% endfor %}
-    </select>
-    <label for="dtr-company">Company</label>
-    <select id="dtr-company" name="company">
-      <option value="">All companies</option>
-      {% for company_option in companies %}
-      <option value="{{ company_option.pk }}"{% if selected_company.pk == company_option.pk %} selected{% endif %}>{{ company_option.organization }}</option>
-      {% endfor %}
-    </select>
+    <div class="filter-field">
+      <label for="dtr-external-host">External company</label>
+      <select id="dtr-external-host" name="host">
+        <option value="">All external companies</option>
+        {% for host in external_hosts %}
+        <option value="{{ host }}"{% if selected_host == host %} selected{% endif %}>{{ host }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="filter-field">
+      <label for="dtr-company">Company</label>
+      <select id="dtr-company" name="company">
+        <option value="">All companies</option>
+        {% for company_option in companies %}
+        <option value="{{ company_option.pk }}"{% if selected_company.pk == company_option.pk %} selected{% endif %}>{{ company_option.organization }}</option>
+        {% endfor %}
+      </select>
+    </div>
     {% endif %}
     <button class="button button-primary" type="submit">Filter interns</button>
   </form>

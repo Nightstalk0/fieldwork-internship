@@ -2,7 +2,16 @@
 {% block title %}Sign in | Fieldwork{% endblock %}
 {% block content %}
 <section class="auth-layout">
-  <div class="auth-copy"><p class="eyebrow">FIELDWORK PORTAL</p><h1>Good work starts with a clear plan.</h1><p>Keep placements, progress, and people in sync.</p></div>
+  <div class="auth-copy">
+    <p class="eyebrow">FIELDWORK PORTAL</p>
+    <h1>Good work starts with a clear plan.</h1>
+    <p class="auth-lead">Keep placements, progress, and people in sync.</p>
+    <ul class="auth-highlights" aria-label="Portal highlights">
+      <li><span class="auth-highlight-dot" aria-hidden="true"></span><span>Face-verified &amp; geofenced attendance tracking</span></li>
+      <li><span class="auth-highlight-dot" aria-hidden="true"></span><span>Daily intern journals &amp; weekly DTR summaries</span></li>
+      <li><span class="auth-highlight-dot" aria-hidden="true"></span><span>Coordinated review for Richwell Colleges, Inc.</span></li>
+    </ul>
+  </div>
   <div class="auth-panel"><h2>Sign in</h2><p class="muted">Use your internship portal account.</p>
     <form method="post" class="stack-form">{% csrf_token %}{{ form.non_field_errors }}
       {% for field in form %}
@@ -21,11 +30,13 @@
         {% if field.help_text %}<small class="helptext">{{ field.help_text }}</small>{% endif %}
       </div>
       {% endfor %}
-      <input type="hidden" name="next" value="{{ next }}"><button class="button button-primary" type="submit">Continue</button>
+      <input type="hidden" name="next" value="{{ next }}"><button class="button button-primary button-block" type="submit">Continue</button>
     </form>
-    <p class="form-footnote"><a href="{% url 'accounts:password_reset' %}">Forgot your password?</a></p>
-    <p class="form-footnote">New to Fieldwork? <a href="{% url 'accounts:register' %}">Create an intern account</a></p>
-    <p class="form-footnote">Company partner? <a href="{% url 'accounts:company_register' %}">Register your company</a>.</p>
+    <div class="auth-panel-footer">
+      <p class="form-footnote"><a href="{% url 'accounts:password_reset' %}">Forgot your password?</a></p>
+      <p class="form-footnote">New to Fieldwork? <a href="{% url 'accounts:register' %}">Create an intern account</a></p>
+      <p class="form-footnote">Company partner? <a href="{% url 'accounts:company_register' %}">Register your company</a>.</p>
+    </div>
   </div>
 </section>
 {% endblock %}
