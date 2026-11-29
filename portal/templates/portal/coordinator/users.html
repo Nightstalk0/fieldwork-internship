@@ -5,23 +5,36 @@
   <div>
     <p class="eyebrow">ADMIN WORKSPACE</p>
     <h1>User Directory</h1>
-    <p class="muted">Manage intern profiles, face enrollment, worksites, and approved OJT hours.</p>
+    <p class="muted">Browse and search registered Interns and Companies. Admin accounts are excluded from this directory.</p>
   </div>
 </div>
-<section class="panel">
-  <form method="get" class="dtr-filter-form">
+
+<section class="panel directory-category-panel">
+  <nav class="directory-category-tabs" aria-label="User directory categories">
+    <a
+      class="directory-category-tab{% if selected_category == 'intern' %} is-active{% endif %}"
+      href="?category=intern"
+      {% if selected_category == 'intern' %}aria-current="page"{% endif %}
+    >
+      <span class="directory-category-title">Interns</span>
+      <span class="directory-category-count">{{ intern_count }}</span>
+    </a>
+    <a
+      class="directory-category-tab{% if selected_category == 'company' %} is-active{% endif %}"
+      href="?category=company"
+      {% if selected_category == 'company' %}aria-current="page"{% endif %}
+    >
+      <span class="directory-category-title">Companies</span>
+      <span class="directory-category-count">{{ company_count }}</span>
+    </a>
+  </nav>
+
+  <form method="get" class="dtr-filter-form directory-filter-form">
+    <input type="hidden" name="category" value="{{ selected_category }}">
+    {% if selected_category == 'intern' %}
     <div class="filter-field">
-      <label for="directory-search">Search name, email, or student ID</label>
-      <input id="directory-search" type="search" name="q" value="{{ search }}" placeholder="Name, email, student ID">
-    </div>
-    <div class="filter-field">
-      <label for="directory-role">Role</label>
-      <select id="directory-role" name="role">
-        <option value="">All roles</option>
-        {% for value, label in role_choices %}
-        <option value="{{ value }}"{% if selected_role == value %} selected{% endif %}>{{ label }}</option>
-        {% endfor %}
-      </select>
+      <label for="directory-search">Search intern name, email, ID, course, or placement</label>
+      <input id="directory-search" type="search" name="q" value="{{ search }}" placeholder="Name, email, student ID, course, company">
     </div>
     <div class="filter-field">
       <label for="directory-placement">Placement type</label>
@@ -41,23 +54,75 @@
         {% endfor %}
       </select>
     </div>
-    <button class="button button-primary" type="submit">Apply filters</button>
+    {% if course_choices %}
+    <div class="filter-field">
+      <label for="directory-course">Course / program</label>
+      <select id="directory-course" name="course">
+        <option value="">All courses</option>
+        {% for course in course_choices %}
+        <option value="{{ course }}"{% if selected_course == course %} selected{% endif %}>{{ course }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    {% endif %}
+    <div class="filter-field">
+      <label for="directory-status">Account status</label>
+      <select id="directory-status" name="status">
+        <option value="">All accounts</option>
+        {% for value, label in status_choices %}
+        <option value="{{ value }}"{% if selected_status == value %} selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    {% else %}
+    <div class="filter-field">
+      <label for="directory-search">Search company, representative, email, or address</label>
+      <input id="directory-search" type="search" name="q" value="{{ search }}" placeholder="Company name, representative, email, address">
+    </div>
+    <div class="filter-field">
+      <label for="directory-verified">Verification status</label>
+      <select id="directory-verified" name="verified">
+        <option value="">All verification statuses</option>
+        {% for value, label in verified_choices %}
+        <option value="{{ value }}"{% if selected_verified == value %} selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="filter-field">
+      <label for="directory-status">Account status</label>
+      <select id="directory-status" name="status">
+        <option value="">All accounts</option>
+        {% for value, label in status_choices %}
+        <option value="{{ value }}"{% if selected_status == value %} selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    {% endif %}
+    <div class="filter-actions">
+      <button class="button button-primary" type="submit">Apply filters</button>
+      {% if search or selected_placement or selected_face or selected_status or selected_verified or selected_course %}
+      <a class="button button-secondary" href="?category={{ selected_category }}">Clear</a>
+      {% endif %}
+    </div>
   </form>
 </section>
+
 <section class="panel">
   <div class="section-heading">
-    <h2>Registered users</h2>
-    <span class="muted">{{ users_page.paginator.count }} user{{ users_page.paginator.count|pluralize }}</span>
+    <h2>{% if selected_category == 'intern' %}Intern accounts{% else %}Company accounts{% endif %}</h2>
+    <span class="muted">{{ users_page.paginator.count }} {{ selected_category }}{{ users_page.paginator.count|pluralize }}</span>
   </div>
+
+  {% if selected_category == 'intern' %}
   <div class="table-wrap">
     <table>
       <thead>
         <tr>
-          <th>User name &amp; email</th>
-          <th>Role &amp; placement</th>
-          <th>Associated company</th>
-          <th>Face enrollment</th>
-          <th>Approved hours</th>
+          <th>Intern</th>
+          <th>Course &amp; year</th>
+          <th>Placement / company</th>
+          <th>Account &amp; face status</th>
+          <th>OJT hours</th>
           <th>Actions</th>
         </tr>
       </thead>
@@ -68,21 +133,31 @@
             <strong>{{ user.get_full_name|default:user.username }}</strong><br>
             <span class="muted">{{ user.email|default:"No email" }}</span>
             {% if user.directory_intern and user.directory_intern.student_id %}<br><small class="muted">ID: {{ user.directory_intern.student_id }}</small>{% endif %}
+            <br><small class="muted">Registered {{ user.date_joined|date:"M j, Y" }}</small>
           </td>
           <td>
-            <span class="status {% if user.directory_role == 'Admin' %}status-neutral{% elif user.directory_role == 'Intern' %}status-good{% endif %}">{{ user.directory_role }}</span><br>
-            <span class="muted">{{ user.directory_placement }}</span>
+            <strong>{{ user.directory_course }}</strong><br>
+            <span class="muted">{{ user.directory_year_level }}</span>
           </td>
-          <td>{{ user.directory_company_name }}</td>
+          <td>
+            <span class="status status-neutral">{{ user.directory_placement }}</span><br>
+            <span>{{ user.directory_company_name }}</span>
+          </td>
+          <td>
+            {% if user.is_active %}<span class="status status-good">Active</span>{% else %}<span class="status status-risk">Inactive</span>{% endif %}
+            <br>
+            {% if user.directory_intern %}
+              {% if user.directory_face_enrolled %}<span class="status status-good">Face enrolled</span>{% else %}<span class="status status-neutral">Face not enrolled</span>{% endif %}
+            {% endif %}
+          </td>
           <td>
             {% if user.directory_intern %}
-              {% if user.directory_face_enrolled %}<span class="status status-good">Enrolled</span>{% else %}<span class="status status-neutral">Not enrolled</span>{% endif %}
-            {% else %}<span class="muted">Not applicable</span>{% endif %}
-          </td>
-          <td>
-            {% if user.directory_intern %}
-              {{ user.directory_hours|floatformat:2 }} / {{ rendered_hours_cap }} h
-              <progress max="{{ rendered_hours_cap }}" value="{{ user.directory_hours }}" aria-label="{{ user.username }} approved OJT hours"></progress>
+              <div class="directory-ojt-hours">
+                <span><strong>Completed:</strong> {{ user.directory_completed_hours|floatformat:2 }} h</span>
+                <span><strong>Required:</strong> {{ user.directory_required_hours }} h</span>
+                <span><strong>Remaining:</strong> {{ user.directory_remaining_hours|floatformat:2 }} h</span>
+                <progress max="{{ rendered_hours_cap }}" value="{{ user.directory_hours }}" aria-label="{{ user.username }} approved OJT hours"></progress>
+              </div>
             {% else %}<span class="muted">—</span>{% endif %}
           </td>
           <td>
@@ -90,7 +165,7 @@
             <div class="directory-actions">
               <a class="button button-small button-secondary" href="{% url 'portal:coordinator_dtr_detail' user.directory_intern.pk %}">View DTR</a>
               {% if is_admin and user.directory_face_enrolled %}
-              <form method="post" action="{% url 'portal:coordinator_reset_user_face' user.directory_intern.pk %}" onsubmit="return confirm('Reset this face enrollment? This also deletes its associated attendance face captures.');">
+              <form method="post" action="{% url 'portal:coordinator_reset_user_face' user.directory_intern.pk %}" onsubmit="return confirm('Reset this face enrollment? This archives the template while preserving attendance records.');">
                 {% csrf_token %}
                 <button class="button button-small button-secondary" type="submit">Reset Face</button>
               </form>
@@ -108,11 +183,55 @@
           </td>
         </tr>
         {% empty %}
-        <tr><td colspan="6" class="muted">No users match these filters.</td></tr>
+        <tr><td colspan="6" class="muted">No intern accounts match these filters.</td></tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
+  {% else %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Company</th>
+          <th>Representative</th>
+          <th>Email &amp; contact</th>
+          <th>Business address</th>
+          <th>Account status</th>
+          <th>Registered</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for user in users_page %}
+        <tr>
+          <td>
+            <strong>{{ user.directory_company_name }}</strong>
+            {% if user.directory_industry %}<br><small class="muted">{{ user.directory_industry }}</small>{% endif %}
+          </td>
+          <td>
+            <strong>{{ user.directory_representative }}</strong>
+            {% if user.directory_representative_position %}<br><small class="muted">{{ user.directory_representative_position }}</small>{% endif %}
+          </td>
+          <td>
+            <span>{{ user.directory_email }}</span><br>
+            <small class="muted">{{ user.directory_contact_number }}</small>
+          </td>
+          <td class="directory-address-cell">{{ user.directory_business_address }}</td>
+          <td>
+            {% if user.is_active %}<span class="status status-good">Active</span>{% else %}<span class="status status-risk">Inactive</span>{% endif %}
+            <br>
+            {% if user.directory_verified %}<span class="status status-good">Verified</span>{% else %}<span class="status status-neutral">Unverified</span>{% endif %}
+          </td>
+          <td>{{ user.date_joined|date:"M j, Y" }}</td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="6" class="muted">No company accounts match these filters.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+
   {% if users_page.has_other_pages %}
   <nav class="pagination" aria-label="User directory pages">
     {% if users_page.has_previous %}<a class="button button-small button-secondary" href="?{% if query_string %}{{ query_string }}&amp;{% endif %}page={{ users_page.previous_page_number }}">Previous</a>{% endif %}

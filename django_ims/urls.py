@@ -10,6 +10,7 @@ handler500 = "django_ims.views.server_error"
 urlpatterns = [
     path("admin/dashboard/", portal_views.coordinator_dashboard),
     path("admin/attendance/export.csv", portal_views.coordinator_attendance_export),
+    path("admin/approvals/face-enrollment/", portal_views.admin_face_approvals),
     path("admin/approvals/", portal_views.admin_approvals),
     path("admin/daily-reports/", portal_views.admin_daily_reports),
     path("admin/", admin.site.urls),

@@ -379,7 +379,12 @@ class PortalWorkflowTests(TestCase):
 
         admin = User.objects.create_user(username="no-assignment-site-admin", role=User.Role.COORDINATOR)
         self.client.force_login(admin)
-        approval_url = reverse("portal:admin_approvals")
+        center = self.client.get(reverse("portal:admin_approvals"))
+        self.assertEqual(center.status_code, 200)
+        self.assertContains(center, "Worksite Approvals")
+        self.assertContains(center, "1 pending")
+
+        approval_url = f"{reverse('portal:worksite_management')}?status=pending"
         approved = self.client.post(approval_url, {
             "action": "approve_worksite",
             "request_id": worksite.pk,
@@ -436,12 +441,21 @@ class PortalWorkflowTests(TestCase):
 
         admin_approvals = self.client.get(reverse("portal:admin_approvals"))
         admin_content = admin_approvals.content.decode()
+        self.assertNotIn("External worksites", admin_content)
         admin_link_start = admin_content.index('href="/admin/approvals/"')
         admin_link = admin_content[admin_link_start:admin_content.index("</a>", admin_link_start)]
-        self.assertIn("Admin approvals", admin_link)
+        self.assertIn("Approval Center", admin_link)
         self.assertIn('class="nav-icon" width="20" height="20"', admin_link)
         self.assertIn('<circle cx="12" cy="12" r="9"/>', admin_link)
         self.assertIn('class="nav-link-active" aria-current="page"', admin_link)
+
+        worksite_page = self.client.get(reverse("portal:worksite_management"))
+        worksite_content = worksite_page.content.decode()
+        worksite_link_start = worksite_content.index('href="/coordinator/worksites/"')
+        worksite_link = worksite_content[worksite_link_start:worksite_content.index("</a>", worksite_link_start)]
+        self.assertIn("Worksite Management", worksite_link)
+        self.assertIn(map_pin, worksite_link)
+        self.assertIn('class="nav-link-active" aria-current="page"', worksite_link)
         journals = self.client.get(reverse("portal:admin_daily_reports"))
         journals_content = journals.content.decode()
         journal_link_start = journals_content.index('href="/admin/daily-reports/"')
@@ -538,7 +552,7 @@ class PortalWorkflowTests(TestCase):
             username="location-approver",
             role=User.Role.COORDINATOR,
         ))
-        approval_url = reverse("portal:admin_approvals")
+        approval_url = f"{reverse('portal:worksite_management')}?status=pending"
         self.assertContains(self.client.get(approval_url), "Relocated office")
         approved = self.client.post(approval_url, {
             "action": "approve_worksite",
@@ -653,7 +667,7 @@ class PortalWorkflowTests(TestCase):
 
         self.assertEqual(response.status_code, 403)
         self.assertFalse(WorksiteLocation.objects.filter(intern=self.intern).exists())
-        self.assertEqual(self.client.get(url).status_code, 200)
+        self.assertRedirects(self.client.get(url), reverse("portal:worksite_management"))
 
     def test_external_intern_can_submit_worksite_location_for_admin_approval(self):
         self._complete_intern_details(external=True)
@@ -793,7 +807,7 @@ class PortalWorkflowTests(TestCase):
 
         admin = User.objects.create_superuser(username="worksite-admin", password="Safe-example-Password-927!")
         self.client.force_login(admin)
-        approve_url = reverse("portal:admin_approvals")
+        approve_url = f"{reverse('portal:worksite_management')}?status=pending"
         approved = self.client.post(approve_url, {
             "action": "approve_worksite",
             "request_id": worksite.pk,
@@ -871,9 +885,9 @@ class PortalWorkflowTests(TestCase):
         self.assertEqual(worksite.approval_status, WorksiteLocation.ApprovalStatus.PENDING)
 
         self.client.force_login(coordinator)
-        approve_url = reverse("portal:admin_approvals")
+        approve_url = f"{reverse('portal:worksite_management')}?status=pending"
         self.assertContains(self.client.get(approve_url), "External OJT site")
-        approved = self.client.post(reverse("portal:admin_approvals"), {
+        approved = self.client.post(approve_url, {
             "action": "approve_worksite",
             "request_id": worksite.pk,
         })
@@ -884,6 +898,7 @@ class PortalWorkflowTests(TestCase):
         self.assertEqual(worksite.reviewed_by, coordinator)
         self.client.force_login(self.company_user)
         self.assertEqual(self.client.get(approve_url).status_code, 403)
+        self.assertEqual(self.client.get(reverse("portal:admin_approvals")).status_code, 403)
         self.assertEqual(self.client.post(approve_url, {
             "action": "reject_worksite",
             "request_id": worksite.pk,
@@ -896,10 +911,12 @@ class PortalWorkflowTests(TestCase):
         )
         self.client.force_login(elevated_company)
         self.assertEqual(self.client.get(approve_url).status_code, 403)
+        self.assertEqual(self.client.get(reverse("portal:admin_approvals")).status_code, 403)
         self.assertEqual(self.client.get(external_sites_url).status_code, 403)
         company_page = self.client.get(reverse("portal:company_worksites"))
         self.assertEqual(company_page.status_code, 200)
         self.assertNotContains(company_page, "Admin approvals")
+        self.assertNotContains(company_page, "Approval Center")
 
     def test_admin_worksite_review_displays_map_and_requires_reason_for_corrections(self):
         self._complete_intern_details()
@@ -922,7 +939,7 @@ class PortalWorkflowTests(TestCase):
         )
         admin = User.objects.create_user(username="worksite-corrections-admin", role=User.Role.COORDINATOR)
         self.client.force_login(admin)
-        approval_url = reverse("portal:admin_approvals")
+        approval_url = f"{reverse('portal:worksite_management')}?status=pending"
 
         page = self.client.get(approval_url)
 
@@ -1043,13 +1060,14 @@ class PortalWorkflowTests(TestCase):
         admin = User.objects.create_user(username="worksite-replacement-admin", role=User.Role.COORDINATOR)
         self.client.force_login(admin)
 
-        response = self.client.post(reverse("portal:admin_approvals"), {
+        pending_url = f"{reverse('portal:worksite_management')}?status=pending"
+        response = self.client.post(pending_url, {
             "action": "approve_worksite",
             "request_id": request.pk,
             "radius_meters": "150",
         })
 
-        self.assertRedirects(response, reverse("portal:admin_approvals"))
+        self.assertRedirects(response, pending_url)
         request.refresh_from_db()
         previous.refresh_from_db()
         self.assertEqual(request.approval_status, WorksiteLocation.ApprovalStatus.APPROVED)
@@ -1065,12 +1083,13 @@ class PortalWorkflowTests(TestCase):
         self.assertNotContains(intern_profile, 'id="intern-worksite-request-form"')
 
         self.client.force_login(admin)
-        correction = self.client.post(reverse("portal:admin_approvals"), {
+        approved_url = f"{reverse('portal:worksite_management')}?status=approved"
+        correction = self.client.post(approved_url, {
             "action": "request_worksite_corrections",
             "request_id": request.pk,
             "review_reason": "Please verify the building entrance before resubmitting.",
         })
-        self.assertRedirects(correction, reverse("portal:admin_approvals"))
+        self.assertRedirects(correction, approved_url)
         request.refresh_from_db()
         self.assertEqual(request.approval_status, WorksiteLocation.ApprovalStatus.RESUBMISSION_REQUESTED)
         self.assertFalse(request.is_active)
@@ -1412,11 +1431,23 @@ class PortalWorkflowTests(TestCase):
         search = self.client.get(url, {"q": "DIRECTORY-100"})
         self.assertEqual(search.context["users_page"].paginator.count, 1)
         self.assertEqual(search.context["users_page"].object_list[0].pk, self.intern_user.pk)
-        company_filter = self.client.get(url, {"role": User.Role.COMPANY})
+        self.assertEqual(response.context["intern_count"], 1)
+        self.assertEqual(response.context["company_count"], 1)
+        self.assertNotIn(coordinator.pk, [user.pk for user in response.context["users_page"]])
+        self.assertNotContains(response, coordinator.username)
+
+        admin_search = self.client.get(url, {"q": coordinator.username})
+        self.assertEqual(admin_search.context["users_page"].paginator.count, 0)
+
+        company_filter = self.client.get(url, {"category": User.Role.COMPANY})
         self.assertEqual(company_filter.context["users_page"].paginator.count, 1)
-        admin_filter = self.client.get(url, {"role": "admin"})
-        self.assertEqual(admin_filter.context["users_page"].paginator.count, 1)
-        self.assertEqual(admin_filter.context["users_page"].object_list[0].pk, coordinator.pk)
+        self.assertEqual(company_filter.context["users_page"].object_list[0].pk, self.company_user.pk)
+        self.assertNotContains(company_filter, coordinator.username)
+        self.assertNotContains(company_filter, "OJT hours")
+
+        self.assertEqual(self.client.get(url, {"role": "admin"}).status_code, 400)
+        self.assertEqual(self.client.get(url, {"role": User.Role.COORDINATOR}).status_code, 400)
+        self.assertEqual(self.client.get(url, {"category": User.Role.COORDINATOR}).status_code, 400)
         placement_filter = self.client.get(url, {"placement": InternProfile.PlacementType.EXTERNAL})
         self.assertEqual(placement_filter.context["users_page"].paginator.count, 0)
         enrolled_filter = self.client.get(url, {"face": "enrolled"})
@@ -1425,18 +1456,22 @@ class PortalWorkflowTests(TestCase):
         self.assertNotIn(self.intern_user.pk, [user.pk for user in face_filter.context["users_page"]])
 
     def test_coordinator_user_directory_paginates_at_fifteen(self):
-        for index in range(14):
+        for index in range(16):
             User.objects.create_user(username=f"directory-intern-{index}", role=User.Role.INTERN)
         coordinator = User.objects.create_user(username="directory-paginator", role=User.Role.COORDINATOR)
         self.client.force_login(coordinator)
 
         first_page = self.client.get(reverse("portal:coordinator_users"))
 
+        self.assertEqual(first_page.context["intern_count"], 17)
+        self.assertEqual(first_page.context["company_count"], 1)
         self.assertEqual(first_page.context["users_page"].paginator.count, 17)
         self.assertEqual(len(first_page.context["users_page"].object_list), 15)
         self.assertContains(first_page, "Page 1 of 2")
         second_page = self.client.get(reverse("portal:coordinator_users"), {"page": 2})
         self.assertEqual(len(second_page.context["users_page"].object_list), 2)
+        self.assertNotIn(coordinator.pk, [user.pk for user in second_page.context["users_page"]])
+        self.assertNotIn(self.company_user.pk, [user.pk for user in second_page.context["users_page"]])
 
     def test_admin_role_can_reset_face_and_worksite_from_user_directory(self):
         self._complete_intern_details(external=True)
@@ -1735,7 +1770,7 @@ class PortalWorkflowTests(TestCase):
         response = self.client.get(reverse("portal:coordinator_dashboard"))
 
         self.assertContains(response, "External interns without a worksite")
-        self.assertContains(response, "Assign external worksite locations")
+        self.assertContains(response, "Worksite Management")
         self.assertContains(response, "Daily reports to review")
 
     def test_external_intern_daily_report_is_reviewed_by_coordinator(self):
@@ -2388,7 +2423,11 @@ class PortalWorkflowTests(TestCase):
 
         coordinator = User.objects.create_user(username="initial-face-approver", role=User.Role.COORDINATOR)
         self.client.force_login(coordinator)
-        approvals_url = reverse("portal:admin_approvals")
+        center = self.client.get(reverse("portal:admin_approvals"))
+        self.assertContains(center, "Face Enrollment Approvals")
+        self.assertContains(center, "1 pending")
+
+        approvals_url = reverse("portal:admin_face_approvals")
         approved = self.client.post(approvals_url, {
             "action": "approve_face_submission",
             "request_id": submission.pk,
@@ -2440,7 +2479,7 @@ class PortalWorkflowTests(TestCase):
             username="face-retake-admin",
             role=User.Role.COORDINATOR,
         ))
-        approvals_url = reverse("portal:admin_approvals")
+        approvals_url = reverse("portal:admin_face_approvals")
         retake = self.client.post(approvals_url, {
             "action": "request_face_retake",
             "intern_id": self.intern.pk,
@@ -2496,7 +2535,7 @@ class PortalWorkflowTests(TestCase):
         submission = FaceEnrollmentSubmission.objects.get(intern=self.intern)
         admin = User.objects.create_user(username="face-rejection-admin", role=User.Role.COORDINATOR)
         self.client.force_login(admin)
-        approvals_url = reverse("portal:admin_approvals")
+        approvals_url = reverse("portal:admin_face_approvals")
 
         missing_reason = self.client.post(approvals_url, {
             "action": "reject_face_submission",
@@ -2575,7 +2614,7 @@ class PortalWorkflowTests(TestCase):
         self.client.force_login(coordinator)
         self.assertEqual(self.client.get(reverse("portal:admin_approvals")).status_code, 200)
 
-        approval_url = reverse("portal:admin_approvals")
+        approval_url = reverse("portal:admin_face_approvals")
         self.assertContains(self.client.get(approval_url), "My camera has stopped working.")
         approved = self.client.post(approval_url, {
             "action": "approve_face_reset",

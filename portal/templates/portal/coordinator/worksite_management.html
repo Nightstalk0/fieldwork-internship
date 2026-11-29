@@ -1,0 +1,430 @@
+{% extends "base.html" %}
+{% block title %}Worksite Management | Fieldwork{% endblock %}
+{% block head %}<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">{% endblock %}
+{% block content %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="{% url 'portal:coordinator_dashboard' %}">Overview</a>
+  <span aria-hidden="true">/</span>
+  <a href="{% url 'portal:admin_approvals' %}">Approval Center</a>
+  <span aria-hidden="true">/</span>
+  <span aria-current="page">Worksite Management</span>
+</nav>
+
+<div class="page-heading">
+  <div>
+    <p class="eyebrow">ADMIN WORKSPACE</p>
+    <h1>Worksite Management</h1>
+    <p class="muted">Review intern and company worksite submissions, inspect map coordinates and geofences, and manage approved locations.</p>
+  </div>
+  <div class="heading-actions">
+    <a class="button button-secondary" href="{% url 'portal:admin_approvals' %}">Back to Approval Center</a>
+  </div>
+</div>
+
+<section class="panel">
+  <nav class="worksite-category-tabs" aria-label="Worksite status categories">
+    {% for key, label, count in status_tabs %}
+    <a
+      class="worksite-category-tab{% if selected_status == key %} is-active{% endif %}"
+      href="?status={{ key }}{% if selected_owner %}&amp;owner={{ selected_owner|urlencode }}{% endif %}{% if search %}&amp;q={{ search|urlencode }}{% endif %}"
+      {% if selected_status == key %}aria-current="page"{% endif %}
+    >
+      <span>{{ label }}</span>
+      <span class="worksite-category-count">{{ count }}</span>
+    </a>
+    {% endfor %}
+  </nav>
+
+  <form method="get" class="dtr-filter-form">
+    <input type="hidden" name="status" value="{{ selected_status }}">
+    <div class="filter-field">
+      <label for="worksite-search">Search worksite, address, intern, or company</label>
+      <input id="worksite-search" type="search" name="q" value="{{ search }}" placeholder="Worksite name, address, intern, company">
+    </div>
+    <div class="filter-field">
+      <label for="worksite-owner">Submission type</label>
+      <select id="worksite-owner" name="owner">
+        <option value="">All submissions</option>
+        <option value="intern"{% if selected_owner == 'intern' %} selected{% endif %}>Intern worksites</option>
+        <option value="company"{% if selected_owner == 'company' %} selected{% endif %}>Company worksites</option>
+      </select>
+    </div>
+    <div class="filter-actions">
+      <button class="button button-primary" type="submit">Apply filters</button>
+      {% if search or selected_owner %}
+      <a class="button button-secondary" href="?status={{ selected_status }}">Clear</a>
+      {% endif %}
+    </div>
+  </form>
+</section>
+
+<section class="panel">
+  <div class="section-heading">
+    <h2>
+      {% if selected_status == 'pending' %}Pending worksite submissions
+      {% elif selected_status == 'approved' %}Approved worksites
+      {% elif selected_status == 'correction' %}Worksite correction requests
+      {% elif selected_status == 'rejected' %}Rejected worksites
+      {% else %}All worksites{% endif %}
+    </h2>
+    <span class="muted">{{ worksites_page.paginator.count }} worksite{{ worksites_page.paginator.count|pluralize }}</span>
+  </div>
+
+  {% if selected_status == 'pending' %}
+  <div class="worksite-review-list">
+    {% for site in worksites %}
+    <article class="weekly-report-entry approval-card worksite-review-card">
+      <div class="approval-card-header">
+        <div>
+          <p class="eyebrow">{% if site.intern_id %}{% if site.intern.placement_type == 'external' %}EXTERNAL INTERN WORKSITE{% else %}INTERN WORKSITE SUBMISSION{% endif %}{% else %}COMPANY WORKSITE SUBMISSION{% endif %}</p>
+          <h3><a href="{% url 'portal:worksite_detail' site.pk %}">{{ site.name }}</a></h3>
+        </div>
+        <span class="status status-risk">Pending Review</span>
+      </div>
+
+      <div class="worksite-card-grid">
+        <div class="worksite-card-meta">
+          <dl class="worksite-detail-list">
+            {% if site.intern_id %}
+            <dt>Intern</dt>
+            <dd>{{ site.intern.user.get_full_name|default:site.intern.user.username }}{% if site.intern.student_id %} · {{ site.intern.student_id }}{% endif %}</dd>
+            {% endif %}
+            <dt>Company / Placement</dt>
+            <dd>{{ site.display_company }}</dd>
+            <dt>Complete Address</dt>
+            <dd>{{ site.address }}</dd>
+            <dt>Coordinates</dt>
+            <dd>{{ site.latitude }}, {{ site.longitude }}</dd>
+            <dt>Geofence Radius</dt>
+            <dd>{{ site.radius_meters|default:100 }} m</dd>
+            <dt>GPS Accuracy</dt>
+            <dd>{% if site.reported_accuracy_meters %}±{{ site.reported_accuracy_meters }} m{% else %}Not reported{% endif %}</dd>
+            <dt>Submitted</dt>
+            <dd>{{ site.created_at|date:"M j, Y H:i" }}</dd>
+          </dl>
+          <p><a class="button button-small button-secondary" href="{% url 'portal:worksite_detail' site.pk %}">View full details &amp; history</a></p>
+        </div>
+
+        <div>
+          <div class="worksite-map admin-worksite-map worksite-card-map" data-latitude="{{ site.latitude }}" data-longitude="{{ site.longitude }}" data-radius="{{ site.radius_meters|default:100 }}" aria-label="Map preview of {{ site.name }}"></div>
+        </div>
+      </div>
+
+      <div class="approval-actions-grid">
+        <form method="post" class="stack-form">
+          {% csrf_token %}
+          <input type="hidden" name="status" value="{{ selected_status }}">
+          <input type="hidden" name="request_id" value="{{ site.pk }}">
+          {% if site.replacement_options %}
+          <label>Replace an existing Company site (optional)
+            <select name="replace_worksite_id">
+              <option value="">Keep existing sites; add this one</option>
+              {% for existing_site in site.replacement_options %}
+              <option value="{{ existing_site.pk }}">{{ existing_site.name }} · {{ existing_site.address }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          {% endif %}
+          <label for="worksite-radius-{{ site.pk }}">Approved radius (m)</label>
+          <input id="worksite-radius-{{ site.pk }}" name="radius_meters" type="number" min="10" max="5000" step="1" value="{{ site.radius_meters|default:100 }}" required>
+          <button class="button button-small button-primary" type="submit" name="action" value="approve_worksite">Approve</button>
+        </form>
+        <form method="post" class="stack-form">
+          {% csrf_token %}
+          <input type="hidden" name="status" value="{{ selected_status }}">
+          <input type="hidden" name="request_id" value="{{ site.pk }}">
+          <label for="worksite-review-reason-{{ site.pk }}">Rejection or correction reason</label>
+          <textarea id="worksite-review-reason-{{ site.pk }}" name="review_reason" rows="2" maxlength="1000" required placeholder="Required when rejecting or requesting corrections"></textarea>
+          <div class="capture-actions">
+            <button class="button button-small button-secondary" type="submit" name="action" value="reject_worksite">Reject</button>
+            <button class="button button-small button-secondary" type="submit" name="action" value="request_worksite_corrections">Request corrections</button>
+          </div>
+        </form>
+      </div>
+    </article>
+    {% empty %}
+    <p class="muted">No worksite submissions are currently awaiting Admin review.</p>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Worksite &amp; company</th>
+          <th>Assigned intern</th>
+          <th>Complete address</th>
+          <th>Coordinates &amp; geofence</th>
+          <th>Submitted &amp; status</th>
+          <th>Review notes</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for site in worksites %}
+        <tr>
+          <td>
+            <strong><a href="{% url 'portal:worksite_detail' site.pk %}">{{ site.name }}</a></strong><br>
+            <span class="muted">{{ site.display_company }}</span>
+          </td>
+          <td>
+            {% if site.intern_id %}
+              <strong>{{ site.intern.user.get_full_name|default:site.intern.user.username }}</strong>
+              {% if site.intern.student_id %}<br><small class="muted">{{ site.intern.student_id }}</small>{% endif %}
+              <br><small class="muted">{{ site.intern.get_placement_type_display }}</small>
+            {% else %}
+              <span class="status status-neutral">Company site</span>
+            {% endif %}
+          </td>
+          <td class="directory-address-cell">{{ site.address }}</td>
+          <td>
+            <span>{{ site.latitude }}, {{ site.longitude }}</span><br>
+            <small class="muted">Radius: {{ site.radius_meters|default:100 }} m{% if site.reported_accuracy_meters %} · GPS ±{{ site.reported_accuracy_meters }} m{% endif %}</small>
+          </td>
+          <td>
+            {% if site.approval_status == 'pending' %}
+              <span class="status status-risk">Pending review</span>
+            {% elif site.approval_status == 'rejected' %}
+              <span class="status status-risk">Rejected</span>
+            {% elif site.approval_status == 'resubmission_requested' %}
+              <span class="status">Correction requested</span>
+            {% elif site.is_active %}
+              <span class="status status-good">Approved · Active</span>
+            {% else %}
+              <span class="status status-neutral">Approved · Inactive</span>
+            {% endif %}
+            <br><small class="muted">{{ site.created_at|date:"M j, Y H:i" }}</small>
+          </td>
+          <td>
+            {% if site.rejection_reason %}
+              <span>{{ site.rejection_reason }}</span>
+            {% elif site.reviewed_by %}
+              <span class="muted">Reviewed by {{ site.reviewed_by.get_full_name|default:site.reviewed_by.username }}</span>
+            {% else %}
+              <span class="muted">—</span>
+            {% endif %}
+          </td>
+          <td>
+            <div class="directory-actions">
+              <a class="button button-small button-secondary" href="{% url 'portal:worksite_detail' site.pk %}">View details</a>
+              {% if site.approval_status == 'approved' and site.is_active %}
+              <form method="post">
+                {% csrf_token %}
+                <input type="hidden" name="status" value="{{ selected_status }}">
+                <input type="hidden" name="worksite_id" value="{{ site.pk }}">
+                <button class="button button-small button-secondary" type="submit" name="action" value="deactivate">Deactivate</button>
+              </form>
+              {% endif %}
+            </div>
+          </td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="7" class="muted">No worksites match the selected filters.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+
+  {% if worksites_page.has_other_pages %}
+  <nav class="pagination" aria-label="Worksite pages">
+    {% if worksites_page.has_previous %}<a class="button button-small button-secondary" href="?{% if query_string %}{{ query_string }}&amp;{% endif %}page={{ worksites_page.previous_page_number }}">Previous</a>{% endif %}
+    <span>Page {{ worksites_page.number }} of {{ worksites_page.paginator.num_pages }}</span>
+    {% if worksites_page.has_next %}<a class="button button-small button-secondary" href="?{% if query_string %}{{ query_string }}&amp;{% endif %}page={{ worksites_page.next_page_number }}">Next</a>{% endif %}
+  </nav>
+  {% endif %}
+</section>
+
+<section class="panel form-panel">
+  <details class="worksite-request-details"{% if company_form_open %} open{% endif %} id="company-worksite-create-details">
+    <summary>Register official Company worksite</summary>
+    <p class="muted">Add an approved worksite reference location for a partner company. Intern attendance still requires the intern's approved worksite submission.</p>
+    <form method="post" class="stack-form" id="worksite-form">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="create_company_worksite">
+      {% for field in company_worksite_form %}
+        {% if field.name != "confirm_location" %}
+        <p>{{ field.label_tag }} {{ field }}{% if field.help_text %}<span class="helptext">{{ field.help_text }}</span>{% endif %}{{ field.errors }}</p>
+        {% endif %}
+      {% endfor %}
+      <div class="worksite-map-search">
+        <button class="button button-secondary" type="button" id="search-worksite-address">Search address on OpenStreetMap</button>
+        <span class="muted">Or drag the pin to set the exact location.</span>
+      </div>
+      <div id="worksite-map" class="worksite-map" aria-label="Worksite location map"></div>
+      <div class="clock-actions">
+        <button class="button button-secondary" type="button" id="capture-worksite-location">Get current location</button>
+        <span class="muted" id="worksite-location-status" aria-live="polite">Location has not been captured. Maximum allowed GPS uncertainty: ±{{ gps_max_accuracy_meters }} m.</span>
+      </div>
+      <p>{{ company_worksite_form.confirm_location.label_tag }} {{ company_worksite_form.confirm_location }} {{ company_worksite_form.confirm_location.errors }}</p>
+      <div class="form-actions">
+        <button class="button button-primary" type="submit">Register approved worksite</button>
+      </div>
+    </form>
+  </details>
+</section>
+{% endblock %}
+{% block scripts %}
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script>
+  document.querySelectorAll(".admin-worksite-map").forEach((container) => {
+    const latitude = Number(container.dataset.latitude);
+    const longitude = Number(container.dataset.longitude);
+    const radius = Number(container.dataset.radius) || 100;
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+      container.textContent = "The submitted map coordinates are invalid.";
+      return;
+    }
+    const position = [latitude, longitude];
+    const map = L.map(container).setView(position, 16);
+    L.tileLayer("https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png", {
+      maxZoom: 19,
+      subdomains: ["a", "b", "c"],
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors | HOT map style by <a href="https://www.openstreetmap.fr/">OpenStreetMap France</a>',
+    }).addTo(map);
+    L.marker(position).addTo(map);
+    L.circle(position, {
+      radius,
+      color: "#4A1D1F",
+      fillColor: "#4A1D1F",
+      fillOpacity: 0.2,
+      weight: 1,
+    }).addTo(map);
+  });
+
+  const companyDetails = document.getElementById("company-worksite-create-details");
+  const worksiteForm = document.getElementById("worksite-form");
+  if (companyDetails && worksiteForm) {
+    const captureLocationButton = document.getElementById("capture-worksite-location");
+    const locationStatus = document.getElementById("worksite-location-status");
+    const latitudeInput = document.getElementById("id_latitude");
+    const longitudeInput = document.getElementById("id_longitude");
+    const accuracyInput = document.getElementById("id_reported_accuracy_meters");
+    const confirmationCheckbox = document.getElementById("id_confirm_location");
+    const radiusInput = document.getElementById("id_radius_meters");
+    const addressInput = document.getElementById("id_address");
+    const searchAddressButton = document.getElementById("search-worksite-address");
+    const maximumAccuracyMeters = {{ gps_max_accuracy_meters }};
+    let worksiteMap = null;
+    let worksiteMarker = null;
+    let worksiteCircle = null;
+
+    const setCoords = (lat, lng) => {
+      latitudeInput.value = Number(lat).toFixed(6);
+      longitudeInput.value = Number(lng).toFixed(6);
+    };
+
+    const initCreateMap = () => {
+      if (!companyDetails.open || typeof L === "undefined") return;
+      if (worksiteMap) {
+        worksiteMap.invalidateSize();
+        return;
+      }
+      const initialPosition = (latitudeInput.value && longitudeInput.value)
+        ? [Number(latitudeInput.value), Number(longitudeInput.value)]
+        : [14.9500, 120.9167];
+      worksiteMap = L.map("worksite-map").setView(initialPosition, 16);
+      L.tileLayer("https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png", {
+        maxZoom: 19,
+        subdomains: ["a", "b", "c"],
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors | HOT map style by <a href="https://www.openstreetmap.fr/">OpenStreetMap France</a>',
+      }).addTo(worksiteMap);
+      worksiteMarker = L.marker(initialPosition, { draggable: true }).addTo(worksiteMap);
+      worksiteCircle = L.circle(initialPosition, {
+        radius: Number(radiusInput.value) || 100,
+        color: "#4A1D1F",
+        fillColor: "#4A1D1F",
+        fillOpacity: 0.2,
+        weight: 1,
+      }).addTo(worksiteMap);
+      const savePin = (pt) => {
+        accuracyInput.value = "";
+        confirmationCheckbox.checked = false;
+        setCoords(pt.lat, pt.lng);
+        worksiteCircle.setLatLng(pt);
+        locationStatus.textContent = "Pin moved. Review coordinates and confirm before saving.";
+      };
+      worksiteMarker.on("dragend", (e) => savePin(e.target.getLatLng()));
+      worksiteMap.on("click", (e) => {
+        worksiteMarker.setLatLng(e.latlng);
+        savePin(e.latlng);
+      });
+      radiusInput?.addEventListener("input", () => {
+        worksiteCircle.setRadius(Number(radiusInput.value) || 100);
+      });
+    };
+
+    companyDetails.addEventListener("toggle", () => {
+      if (companyDetails.open) window.setTimeout(initCreateMap, 0);
+    });
+    if (companyDetails.open) window.setTimeout(initCreateMap, 0);
+
+    captureLocationButton?.addEventListener("click", () => {
+      if (!navigator.geolocation) {
+        locationStatus.textContent = "This device does not support location access.";
+        return;
+      }
+      captureLocationButton.disabled = true;
+      locationStatus.textContent = "Requesting current location…";
+      navigator.geolocation.getCurrentPosition((pos) => {
+        const accuracy = Number(pos.coords.accuracy);
+        setCoords(pos.coords.latitude, pos.coords.longitude);
+        if (worksiteMarker && worksiteMap && worksiteCircle) {
+          const pt = [pos.coords.latitude, pos.coords.longitude];
+          worksiteMarker.setLatLng(pt);
+          worksiteCircle.setLatLng(pt);
+          worksiteMap.setView(pt);
+        }
+        accuracyInput.value = Number.isFinite(accuracy) && accuracy > 0 ? String(Math.ceil(accuracy)) : "0";
+        confirmationCheckbox.checked = false;
+        locationStatus.textContent = accuracy > maximumAccuracyMeters
+          ? `GPS accuracy is insufficient (±${Math.ceil(accuracy)} m; required ±${maximumAccuracyMeters} m or better).`
+          : `Location captured (±${Math.ceil(accuracy)} m accuracy). Review and confirm.`;
+        captureLocationButton.disabled = false;
+      }, () => {
+        locationStatus.textContent = "Could not get the location. Allow location access and try again.";
+        captureLocationButton.disabled = false;
+      }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
+    });
+
+    searchAddressButton?.addEventListener("click", async () => {
+      const query = addressInput.value.trim();
+      if (!query) {
+        locationStatus.textContent = "Enter a worksite address before searching.";
+        addressInput.focus();
+        return;
+      }
+      searchAddressButton.disabled = true;
+      locationStatus.textContent = "Searching OpenStreetMap for the address…";
+      try {
+        const url = new URL("https://nominatim.openstreetmap.org/search");
+        url.search = new URLSearchParams({ q: query, format: "jsonv2", limit: "1", countrycodes: "ph" });
+        const response = await fetch(url, { headers: { "Accept-Language": "en-PH,en" } });
+        if (!response.ok) throw new Error("Address search is temporarily unavailable.");
+        const results = await response.json();
+        const result = results[0];
+        const lat = Number(result?.lat);
+        const lng = Number(result?.lon);
+        if (!result || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+          locationStatus.textContent = "No matching address was found. Move the pin manually.";
+          return;
+        }
+        addressInput.value = result.display_name || query;
+        accuracyInput.value = "";
+        confirmationCheckbox.checked = false;
+        setCoords(lat, lng);
+        if (worksiteMarker && worksiteMap && worksiteCircle) {
+          worksiteMarker.setLatLng([lat, lng]);
+          worksiteCircle.setLatLng([lat, lng]);
+          worksiteMap.setView([lat, lng]);
+        }
+        locationStatus.textContent = "Address selected. Review the pin and radius before saving.";
+      } catch (err) {
+        locationStatus.textContent = err instanceof Error ? err.message : "Address search failed.";
+      } finally {
+        window.setTimeout(() => { searchAddressButton.disabled = false; }, 1000);
+      }
+    });
+  }
+</script>
+{% endblock %}

@@ -2,6 +2,7 @@ from django import forms
 from django.conf import settings
 from django.utils import timezone
 
+from accounts.locations import find_location_codes_by_names
 from accounts.validators import normalize_philippine_phone_number, validate_person_name
 
 from .models import Application, CompanyProfile, DailyReport, InternProfile, Posting, Scorecard, WorksiteLocation
@@ -74,6 +75,21 @@ class CompanyProfileForm(forms.ModelForm):
 
     def clean_contact_number(self):
         return normalize_philippine_phone_number(self.cleaned_data["contact_number"])
+
+    def save(self, commit=True):
+        instance = super().save(commit=False)
+        if any(field in self.changed_data for field in ("province", "city_municipality", "barangay")):
+            p_code, c_code, b_code = find_location_codes_by_names(
+                instance.province,
+                instance.city_municipality,
+                instance.barangay,
+            )
+            instance.province_code = p_code
+            instance.city_municipality_code = c_code
+            instance.barangay_code = b_code
+        if commit:
+            instance.save()
+        return instance
 
 
 class WorksiteLocationForm(forms.ModelForm):

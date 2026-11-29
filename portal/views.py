@@ -6,6 +6,7 @@ from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 from functools import wraps
 from pathlib import Path
+from urllib.parse import urlencode
 
 import numpy as np
 from django.conf import settings
@@ -14,7 +15,8 @@ from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ValidationError
 from django.core.signing import BadSignature, SignatureExpired, dumps, loads
 from django.db import IntegrityError, transaction
-from django.db.models import Avg, Count, DurationField, ExpressionWrapper, F, Q, Sum
+from django.db.models import Avg, Count, DurationField, ExpressionWrapper, F, Q, Sum, Value
+from django.db.models.functions import Concat
 from django.http import FileResponse, Http404, HttpResponse, HttpResponseBadRequest, HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -539,38 +541,367 @@ def company_worksites(request):
     })
 
 
-@admin_required
-def coordinator_external_worksites(request):
-    if request.method == "POST" and request.POST.get("action") == "deactivate":
+def _worksite_management_redirect(request, *, status_filter="all", detail_worksite_id=None):
+    if detail_worksite_id:
+        return redirect("portal:worksite_detail", worksite_id=detail_worksite_id)
+    base_url = reverse("portal:worksite_management")
+    if status_filter and status_filter != "all":
+        return redirect(f"{base_url}?{urlencode({'status': status_filter})}")
+    return redirect(base_url)
+
+
+def _format_worksite_company_display(worksite):
+    if worksite.company_id:
+        return worksite.company.company_name or worksite.company.organization
+    if worksite.application_id and worksite.application.posting_id:
+        company = worksite.application.posting.company
+        return f"{company.company_name or company.organization} — {worksite.application.posting.title}"
+    if worksite.intern_id:
+        if worksite.intern.placement_type == InternProfile.PlacementType.EXTERNAL:
+            return worksite.intern.external_host or "External placement"
+        accepted = [
+            app.posting.company.company_name or app.posting.company.organization
+            for app in worksite.intern.applications.all()
+            if app.status == Application.Status.ACCEPTED
+        ]
+        return ", ".join(sorted(set(accepted))) or "No assigned company"
+    return "—"
+
+
+def _handle_worksite_review_post(request, *, default_status_filter="all", detail_worksite_id=None):
+    action = request.POST.get("action")
+    review_reason = request.POST.get("review_reason", "").strip()
+    redirect_status = request.POST.get("status", default_status_filter)
+
+    if action == "deactivate":
         worksite = get_object_or_404(
-            WorksiteLocation.objects.filter(
-                company__isnull=True,
-                intern__placement_type=InternProfile.PlacementType.EXTERNAL,
-            ),
-            pk=request.POST.get("worksite_id"),
+            WorksiteLocation.objects.filter(Q(intern__isnull=False) | Q(company__isnull=False)),
+            pk=request.POST.get("worksite_id") or request.POST.get("request_id"),
         )
         worksite.is_active = False
         worksite.save(update_fields=("is_active",))
         audit(request.user, "worksite.deactivated", worksite)
         messages.success(request, f"{worksite.name} was deactivated.")
-        return redirect("portal:coordinator_external_worksites")
+        return _worksite_management_redirect(
+            request,
+            status_filter=redirect_status,
+            detail_worksite_id=detail_worksite_id,
+        )
+
+    if action in {"reject_worksite", "request_worksite_corrections"} and not 1 <= len(review_reason) <= 1000:
+        return HttpResponseBadRequest("Provide a reason or instructions of no more than 1000 characters.")
+
+    if action not in {"approve_worksite", "reject_worksite", "request_worksite_corrections"}:
+        return HttpResponseBadRequest("Unknown worksite action.")
+
+    status = {
+        "approve_worksite": WorksiteLocation.ApprovalStatus.APPROVED,
+        "reject_worksite": WorksiteLocation.ApprovalStatus.REJECTED,
+        "request_worksite_corrections": WorksiteLocation.ApprovalStatus.RESUBMISSION_REQUESTED,
+    }[action]
+    approved_radius = None
+    if status == WorksiteLocation.ApprovalStatus.APPROVED:
+        radius_value = request.POST.get("radius_meters", "").strip()
+        if radius_value:
+            try:
+                approved_radius = int(radius_value)
+            except ValueError:
+                return HttpResponseBadRequest("The geofence radius must be a whole number of meters.")
+            if not 10 <= approved_radius <= 5000:
+                return HttpResponseBadRequest("The geofence radius must be between 10 and 5000 meters.")
+
+    with transaction.atomic():
+        worksite_query = WorksiteLocation.objects.select_for_update().filter(
+            Q(intern__isnull=False) | Q(company__isnull=False),
+        )
+        if action == "request_worksite_corrections":
+            worksite = get_object_or_404(
+                worksite_query,
+                pk=request.POST.get("request_id"),
+                approval_status__in=(
+                    WorksiteLocation.ApprovalStatus.PENDING,
+                    WorksiteLocation.ApprovalStatus.APPROVED,
+                ),
+            )
+        else:
+            worksite = get_object_or_404(
+                worksite_query,
+                pk=request.POST.get("request_id"),
+                approval_status=WorksiteLocation.ApprovalStatus.PENDING,
+            )
+
+        if status == WorksiteLocation.ApprovalStatus.APPROVED and worksite.intern_id:
+            previous_intern_worksites = WorksiteLocation.objects.select_for_update().filter(
+                intern_id=worksite.intern_id,
+                approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
+                is_active=True,
+            ).exclude(pk=worksite.pk)
+            for previous_worksite in previous_intern_worksites:
+                previous_worksite.is_active = False
+                previous_worksite.save(update_fields=("is_active",))
+                audit(
+                    request.user,
+                    "worksite.replaced",
+                    previous_worksite,
+                    replacement_id=worksite.pk,
+                )
+
+        replacement_id = request.POST.get("replace_worksite_id", "").strip()
+        if replacement_id:
+            if status != WorksiteLocation.ApprovalStatus.APPROVED:
+                return HttpResponseBadRequest("A worksite can only be replaced when approving the new Company site.")
+            if not worksite.company_id:
+                return HttpResponseBadRequest("Only Company worksite requests can replace an existing site.")
+            replaced_worksite = get_object_or_404(
+                WorksiteLocation.objects.select_for_update(),
+                pk=replacement_id,
+                company_id=worksite.company_id,
+                approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
+                is_active=True,
+            )
+            replaced_worksite.is_active = False
+            replaced_worksite.save(update_fields=("is_active",))
+            audit(
+                request.user,
+                "worksite.replaced",
+                replaced_worksite,
+                replacement_id=worksite.pk,
+            )
+
+        worksite.approval_status = status
+        worksite.is_active = status == WorksiteLocation.ApprovalStatus.APPROVED
+        worksite.reviewed_by = request.user
+        worksite.reviewed_at = timezone.now()
+        worksite.rejection_reason = review_reason if status != WorksiteLocation.ApprovalStatus.APPROVED else ""
+        if approved_radius is not None:
+            worksite.radius_meters = approved_radius
+        worksite.save(update_fields=(
+            "approval_status",
+            "is_active",
+            "reviewed_by",
+            "reviewed_at",
+            "rejection_reason",
+            "radius_meters",
+        ))
+        audit_action = (
+            "worksite.corrections_requested"
+            if action == "request_worksite_corrections"
+            else f"worksite.registration_{status}"
+        )
+        audit(request.user, audit_action, worksite, reason=review_reason or None)
+        if action == "request_worksite_corrections":
+            messages.success(request, f"Corrections were requested for {worksite.name}.")
+        else:
+            messages.success(request, f"{worksite.name} was {status}.")
+
+    return _worksite_management_redirect(
+        request,
+        status_filter=redirect_status,
+        detail_worksite_id=detail_worksite_id,
+    )
+
+
+@admin_required
+def worksite_management(request):
+    status_filter = request.GET.get("status", "all").strip().lower() or "all"
+    valid_statuses = {
+        "all": None,
+        "pending": WorksiteLocation.ApprovalStatus.PENDING,
+        "approved": WorksiteLocation.ApprovalStatus.APPROVED,
+        "correction": WorksiteLocation.ApprovalStatus.RESUBMISSION_REQUESTED,
+        "rejected": WorksiteLocation.ApprovalStatus.REJECTED,
+    }
+    if status_filter not in valid_statuses:
+        return HttpResponseBadRequest("Invalid worksite status filter.")
+
+    owner_filter = request.GET.get("owner", "").strip().lower()
+    if owner_filter not in {"", "intern", "company"}:
+        return HttpResponseBadRequest("Invalid worksite owner filter.")
+
+    company_form = None
+    company_form_open = False
+    if request.method == "POST":
+        action = request.POST.get("action")
+        if action == "create_company_worksite":
+            company_form = WorksiteLocationForm(request.POST, allow_company_selection=True)
+            if company_form.is_valid():
+                worksite = company_form.save(commit=False)
+                worksite.company = company_form.cleaned_data["company"]
+                worksite.created_by = request.user
+                worksite.approval_status = WorksiteLocation.ApprovalStatus.APPROVED
+                worksite.is_active = True
+                worksite.reviewed_by = request.user
+                worksite.reviewed_at = timezone.now()
+                worksite.save()
+                audit(request.user, "worksite.enrolled_by_admin", worksite)
+                messages.success(request, f"{worksite.name} was registered as an approved Company worksite.")
+                return _worksite_management_redirect(request, status_filter="approved")
+            company_form_open = True
+        elif action == "create":
+            return HttpResponseForbidden("Interns must submit their own OJT worksite for Admin review.")
+        else:
+            return _handle_worksite_review_post(request, default_status_filter=status_filter)
+
+    if company_form is None:
+        company_form = WorksiteLocationForm(allow_company_selection=True)
+
+    all_worksites = WorksiteLocation.objects.filter(
+        Q(intern__isnull=False) | Q(company__isnull=False),
+    )
+    status_counts = {
+        "all": all_worksites.count(),
+        "pending": all_worksites.filter(approval_status=WorksiteLocation.ApprovalStatus.PENDING).count(),
+        "approved": all_worksites.filter(approval_status=WorksiteLocation.ApprovalStatus.APPROVED).count(),
+        "correction": all_worksites.filter(approval_status=WorksiteLocation.ApprovalStatus.RESUBMISSION_REQUESTED).count(),
+        "rejected": all_worksites.filter(approval_status=WorksiteLocation.ApprovalStatus.REJECTED).count(),
+    }
+
+    worksites_qs = all_worksites
+    if valid_statuses[status_filter] is not None:
+        worksites_qs = worksites_qs.filter(approval_status=valid_statuses[status_filter])
+    if owner_filter == "intern":
+        worksites_qs = worksites_qs.filter(intern__isnull=False)
+    elif owner_filter == "company":
+        worksites_qs = worksites_qs.filter(company__isnull=False, intern__isnull=True)
+
+    search = request.GET.get("q", "").strip()
+    if search:
+        worksites_qs = worksites_qs.annotate(
+            intern_full_name=Concat("intern__user__first_name", Value(" "), "intern__user__last_name"),
+        ).filter(
+            Q(name__icontains=search)
+            | Q(address__icontains=search)
+            | Q(intern__user__first_name__icontains=search)
+            | Q(intern__user__last_name__icontains=search)
+            | Q(intern__user__username__icontains=search)
+            | Q(intern_full_name__icontains=search)
+            | Q(intern__student_id__icontains=search)
+            | Q(intern__external_host__icontains=search)
+            | Q(company__company_name__icontains=search)
+            | Q(company__organization__icontains=search)
+            | Q(application__posting__company__company_name__icontains=search)
+            | Q(application__posting__company__organization__icontains=search)
+        )
+
+    worksites_qs = worksites_qs.select_related(
+        "company",
+        "intern__user",
+        "created_by",
+        "reviewed_by",
+        "application__posting__company",
+    ).prefetch_related(
+        "intern__applications__posting__company",
+    ).distinct().order_by("-created_at", "-pk")
+
+    page = Paginator(worksites_qs, 15).get_page(request.GET.get("page"))
+    page_worksites = list(page.object_list)
+    company_ids = {site.company_id for site in page_worksites if site.company_id}
+    active_sites_by_company = {}
+    if company_ids:
+        for active_site in WorksiteLocation.objects.filter(
+            company_id__in=company_ids,
+            approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
+            is_active=True,
+        ):
+            active_sites_by_company.setdefault(active_site.company_id, []).append(active_site)
+
+    for site in page_worksites:
+        site.display_company = _format_worksite_company_display(site)
+        site.replacement_options = (
+            [opt for opt in active_sites_by_company.get(site.company_id, []) if opt.pk != site.pk]
+            if site.company_id
+            else []
+        )
+
+    query_params = request.GET.copy()
+    query_params.pop("page", None)
+
+    return render(request, "portal/coordinator/worksite_management.html", {
+        "worksites_page": page,
+        "worksites": page_worksites,
+        "selected_status": status_filter,
+        "selected_owner": owner_filter,
+        "search": search,
+        "status_counts": status_counts,
+        "status_tabs": (
+            ("all", "All Worksites", status_counts["all"]),
+            ("pending", "Pending Review", status_counts["pending"]),
+            ("approved", "Approved Worksites", status_counts["approved"]),
+            ("correction", "Correction Requested", status_counts["correction"]),
+            ("rejected", "Rejected Worksites", status_counts["rejected"]),
+        ),
+        "company_worksite_form": company_form,
+        "company_form_open": company_form_open,
+        "gps_max_accuracy_meters": settings.GPS_MAX_ACCURACY_METERS,
+        "query_string": query_params.urlencode(),
+    })
+
+
+@admin_required
+def worksite_detail(request, worksite_id):
+    worksite = get_object_or_404(
+        WorksiteLocation.objects.filter(
+            Q(intern__isnull=False) | Q(company__isnull=False),
+        ).select_related(
+            "company",
+            "intern__user",
+            "created_by",
+            "reviewed_by",
+            "application__posting__company",
+        ).prefetch_related(
+            "intern__applications__posting__company",
+        ),
+        pk=worksite_id,
+    )
+    if request.method == "POST":
+        return _handle_worksite_review_post(request, detail_worksite_id=worksite.pk)
+
+    worksite.display_company = _format_worksite_company_display(worksite)
+    replacement_options = (
+        WorksiteLocation.objects.filter(
+            company_id=worksite.company_id,
+            approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
+            is_active=True,
+        ).exclude(pk=worksite.pk)
+        if worksite.company_id
+        else WorksiteLocation.objects.none()
+    )
+
+    if worksite.intern_id:
+        related_history = WorksiteLocation.objects.filter(
+            intern_id=worksite.intern_id,
+        ).exclude(pk=worksite.pk).select_related("reviewed_by", "application__posting__company").order_by("-created_at", "-pk")
+    elif worksite.company_id:
+        related_history = WorksiteLocation.objects.filter(
+            company_id=worksite.company_id,
+        ).exclude(pk=worksite.pk).select_related("reviewed_by").order_by("-created_at", "-pk")
+    else:
+        related_history = WorksiteLocation.objects.none()
+
+    audit_history = AuditLog.objects.filter(
+        object_type=WorksiteLocation._meta.label,
+        object_id=str(worksite.pk),
+    ).select_related("actor").order_by("-created_at")[:25]
+
+    return render(request, "portal/coordinator/worksite_detail.html", {
+        "worksite": worksite,
+        "replacement_options": replacement_options,
+        "related_history": related_history,
+        "audit_history": audit_history,
+    })
+
+
+@admin_required
+def coordinator_external_worksites(request):
+    if request.method == "POST" and request.POST.get("action") == "deactivate":
+        return _handle_worksite_review_post(request, default_status_filter="all")
     if request.method == "POST":
         return HttpResponseForbidden("Interns must submit their own OJT worksite for Admin review.")
 
-    worksites = WorksiteLocation.objects.filter(
-        company__isnull=True,
-        intern__placement_type=InternProfile.PlacementType.EXTERNAL,
-    ).select_related("intern__user", "created_by", "reviewed_by")
-    return render(request, "portal/worksite_locations.html", {
-        "worksites": worksites,
-        "pending_worksite_count": worksites.filter(
-            approval_status=WorksiteLocation.ApprovalStatus.PENDING,
-        ).count(),
-        "gps_max_accuracy_meters": settings.GPS_MAX_ACCURACY_METERS,
-        "is_coordinator": True,
-        "page_title": "External intern worksites",
-        "page_description": "Interns submit their own external-placement worksite locations for Admin review. Review pending requests in Admin approvals.",
-    })
+    status_param = request.GET.get("status", "").strip().lower()
+    if status_param in {"all", "pending", "approved", "correction", "rejected"}:
+        return redirect(f"{reverse('portal:worksite_management')}?{urlencode({'status': status_param})}")
+    return redirect("portal:worksite_management")
 
 
 @role_required(User.Role.INTERN)
@@ -713,251 +1044,132 @@ def intern_face_reenrollment_request(request):
     return redirect("portal:profile")
 
 
-@admin_required
-def admin_approvals(request):
-    if request.method == "POST":
-        action = request.POST.get("action")
-        review_reason = request.POST.get("review_reason", "").strip()
-        if action in {
-            "reject_face_reset",
-            "reject_face_submission",
-            "request_face_retake",
-            "request_face_submission_retake",
-            "reject_worksite",
-            "request_worksite_corrections",
-        } and not 1 <= len(review_reason) <= 1000:
-            return HttpResponseBadRequest("Provide a reason or instructions of no more than 1000 characters.")
+def _handle_face_approval_post(request):
+    action = request.POST.get("action")
+    review_reason = request.POST.get("review_reason", "").strip()
+    if action in {
+        "reject_face_reset",
+        "reject_face_submission",
+        "request_face_retake",
+        "request_face_submission_retake",
+    } and not 1 <= len(review_reason) <= 1000:
+        return HttpResponseBadRequest("Provide a reason or instructions of no more than 1000 characters.")
 
-        if action == "request_face_retake":
-            with transaction.atomic():
-                intern = get_object_or_404(
-                    InternProfile.objects.select_for_update().select_related("user"),
-                    pk=request.POST.get("intern_id"),
+    if action == "request_face_retake":
+        with transaction.atomic():
+            intern = get_object_or_404(
+                InternProfile.objects.select_for_update().select_related("user"),
+                pk=request.POST.get("intern_id"),
+            )
+            if not FaceEnrollment.objects.filter(intern=intern).exists():
+                return HttpResponseBadRequest("This intern has no approved enrollment to retake.")
+            if FaceEnrollmentSubmission.objects.filter(
+                intern=intern,
+                status=FaceEnrollmentSubmission.Status.PENDING,
+            ).exists():
+                return HttpResponseBadRequest("Review the pending face submission before requesting a retake.")
+            if FaceReenrollmentRequest.objects.filter(
+                intern=intern,
+                status__in=(
+                    FaceReenrollmentRequest.Status.PENDING,
+                    FaceReenrollmentRequest.Status.APPROVED,
+                    FaceReenrollmentRequest.Status.ADMIN_REQUESTED,
+                ),
+            ).exists():
+                return HttpResponseBadRequest("A face re-registration request is already active.")
+            reenrollment_request = FaceReenrollmentRequest.objects.create(
+                intern=intern,
+                reason="Admin requested a face retake.",
+                status=FaceReenrollmentRequest.Status.ADMIN_REQUESTED,
+                reviewed_by=request.user,
+                reviewed_at=timezone.now(),
+                review_reason=review_reason,
+            )
+            audit(request.user, "face_reenrollment.requested_by_admin", reenrollment_request)
+        messages.success(request, f"A face retake was requested for {intern.user.get_full_name() or intern.user.username}.")
+        return redirect("portal:admin_face_approvals")
+
+    if action in {"approve_face_submission", "reject_face_submission", "request_face_submission_retake"}:
+        with transaction.atomic():
+            submission = get_object_or_404(
+                FaceEnrollmentSubmission.objects.select_for_update().select_related("intern__user"),
+                pk=request.POST.get("request_id"),
+                status=FaceEnrollmentSubmission.Status.PENDING,
+            )
+            InternProfile.objects.select_for_update().get(pk=submission.intern_id)
+            now = timezone.now()
+            if action == "approve_face_submission":
+                FaceEnrollment.objects.update_or_create(
+                    intern=submission.intern,
+                    defaults={
+                        "encrypted_embedding": submission.encrypted_embedding,
+                        "enrolled_by": submission.intern.user,
+                        "consent_confirmed_at": submission.submitted_at,
+                        "consent_text_version": FACE_CONSENT_VERSION,
+                    },
                 )
-                if not FaceEnrollment.objects.filter(intern=intern).exists():
-                    return HttpResponseBadRequest("This intern has no approved enrollment to retake.")
-                if FaceEnrollmentSubmission.objects.filter(
-                    intern=intern,
-                    status=FaceEnrollmentSubmission.Status.PENDING,
-                ).exists():
-                    return HttpResponseBadRequest("Review the pending face submission before requesting a retake.")
-                if FaceReenrollmentRequest.objects.filter(
-                    intern=intern,
+                submission.status = FaceEnrollmentSubmission.Status.APPROVED
+                FaceReenrollmentRequest.objects.filter(
+                    intern=submission.intern,
                     status__in=(
-                        FaceReenrollmentRequest.Status.PENDING,
                         FaceReenrollmentRequest.Status.APPROVED,
                         FaceReenrollmentRequest.Status.ADMIN_REQUESTED,
                     ),
-                ).exists():
-                    return HttpResponseBadRequest("A face re-registration request is already active.")
-                reenrollment_request = FaceReenrollmentRequest.objects.create(
-                    intern=intern,
-                    reason="Admin requested a face retake.",
-                    status=FaceReenrollmentRequest.Status.ADMIN_REQUESTED,
+                ).update(
+                    status=FaceReenrollmentRequest.Status.COMPLETED,
                     reviewed_by=request.user,
-                    reviewed_at=timezone.now(),
-                    review_reason=review_reason,
+                    reviewed_at=now,
                 )
-                audit(request.user, "face_reenrollment.requested_by_admin", reenrollment_request)
-            messages.success(request, f"A face retake was requested for {intern.user.get_full_name() or intern.user.username}.")
-            return redirect("portal:admin_approvals")
-
-        if action in {"approve_face_submission", "reject_face_submission", "request_face_submission_retake"}:
-            with transaction.atomic():
-                submission = get_object_or_404(
-                    FaceEnrollmentSubmission.objects.select_for_update().select_related("intern__user"),
-                    pk=request.POST.get("request_id"),
-                    status=FaceEnrollmentSubmission.Status.PENDING,
-                )
-                InternProfile.objects.select_for_update().get(pk=submission.intern_id)
-                now = timezone.now()
-                if action == "approve_face_submission":
-                    FaceEnrollment.objects.update_or_create(
-                        intern=submission.intern,
-                        defaults={
-                            "encrypted_embedding": submission.encrypted_embedding,
-                            "enrolled_by": submission.intern.user,
-                            "consent_confirmed_at": submission.submitted_at,
-                            "consent_text_version": FACE_CONSENT_VERSION,
-                        },
-                    )
-                    submission.status = FaceEnrollmentSubmission.Status.APPROVED
-                    FaceReenrollmentRequest.objects.filter(
-                        intern=submission.intern,
-                        status__in=(
-                            FaceReenrollmentRequest.Status.APPROVED,
-                            FaceReenrollmentRequest.Status.ADMIN_REQUESTED,
-                        ),
-                    ).update(
-                        status=FaceReenrollmentRequest.Status.COMPLETED,
-                        reviewed_by=request.user,
-                        reviewed_at=now,
-                    )
-                elif action == "reject_face_submission":
-                    submission.status = FaceEnrollmentSubmission.Status.REJECTED
-                else:
-                    submission.status = FaceEnrollmentSubmission.Status.RETAKE_REQUESTED
-                submission.reviewed_by = request.user
-                submission.reviewed_at = now
-                submission.review_reason = review_reason
-                submission.save(update_fields=(
-                    "status",
-                    "reviewed_by",
-                    "reviewed_at",
-                    "review_reason",
-                ))
-                audit(request.user, f"face_enrollment_submission.{submission.status}", submission)
-            messages.success(request, f"Face enrollment submission {submission.get_status_display().lower()}.")
-            return redirect("portal:admin_approvals")
-
-        if action in {"approve_face_reset", "reject_face_reset"}:
-            status = (
-                FaceReenrollmentRequest.Status.APPROVED
-                if action == "approve_face_reset"
-                else FaceReenrollmentRequest.Status.REJECTED
-            )
-            with transaction.atomic():
-                approval_request = get_object_or_404(
-                    FaceReenrollmentRequest.objects.select_for_update(),
-                    pk=request.POST.get("request_id"),
-                    status=FaceReenrollmentRequest.Status.PENDING,
-                )
-                approval_request.status = status
-                approval_request.reviewed_by = request.user
-                approval_request.reviewed_at = timezone.now()
-                approval_request.review_reason = review_reason
-                approval_request.save(update_fields=(
-                    "status",
-                    "reviewed_by",
-                    "reviewed_at",
-                    "review_reason",
-                ))
-                audit(request.user, f"face_reenrollment.{status}", approval_request)
-            messages.success(request, f"Face re-registration request {status}.")
-            return redirect("portal:admin_approvals")
-
-        if action not in {"approve_worksite", "reject_worksite", "request_worksite_corrections"}:
-            return HttpResponseBadRequest("Unknown approval action.")
-
-        status = {
-            "approve_worksite": WorksiteLocation.ApprovalStatus.APPROVED,
-            "reject_worksite": WorksiteLocation.ApprovalStatus.REJECTED,
-            "request_worksite_corrections": WorksiteLocation.ApprovalStatus.RESUBMISSION_REQUESTED,
-        }[action]
-        approved_radius = None
-        if status == WorksiteLocation.ApprovalStatus.APPROVED:
-            radius_value = request.POST.get("radius_meters", "").strip()
-            if radius_value:
-                try:
-                    approved_radius = int(radius_value)
-                except ValueError:
-                    return HttpResponseBadRequest("The geofence radius must be a whole number of meters.")
-                if not 10 <= approved_radius <= 5000:
-                    return HttpResponseBadRequest("The geofence radius must be between 10 and 5000 meters.")
-
-        with transaction.atomic():
-            worksite_query = WorksiteLocation.objects.select_for_update().filter(
-                Q(intern__isnull=False) | Q(company__isnull=False),
-            )
-            if action == "request_worksite_corrections":
-                worksite = get_object_or_404(
-                    worksite_query,
-                    pk=request.POST.get("request_id"),
-                    approval_status__in=(
-                        WorksiteLocation.ApprovalStatus.PENDING,
-                        WorksiteLocation.ApprovalStatus.APPROVED,
-                    ),
-                )
+            elif action == "reject_face_submission":
+                submission.status = FaceEnrollmentSubmission.Status.REJECTED
             else:
-                worksite = get_object_or_404(
-                    worksite_query,
-                    pk=request.POST.get("request_id"),
-                    approval_status=WorksiteLocation.ApprovalStatus.PENDING,
-                )
-            if status == WorksiteLocation.ApprovalStatus.APPROVED and worksite.intern_id:
-                previous_intern_worksites = WorksiteLocation.objects.select_for_update().filter(
-                    intern_id=worksite.intern_id,
-                    approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
-                    is_active=True,
-                ).exclude(pk=worksite.pk)
-                for previous_worksite in previous_intern_worksites:
-                    previous_worksite.is_active = False
-                    previous_worksite.save(update_fields=("is_active",))
-                    audit(
-                        request.user,
-                        "worksite.replaced",
-                        previous_worksite,
-                        replacement_id=worksite.pk,
-                    )
-
-            replacement_id = request.POST.get("replace_worksite_id", "").strip()
-            if replacement_id:
-                if status != WorksiteLocation.ApprovalStatus.APPROVED:
-                    return HttpResponseBadRequest("A worksite can only be replaced when approving the new Company site.")
-                if not worksite.company_id:
-                    return HttpResponseBadRequest("Only Company worksite requests can replace an existing site.")
-                replaced_worksite = get_object_or_404(
-                    WorksiteLocation.objects.select_for_update(),
-                    pk=replacement_id,
-                    company_id=worksite.company_id,
-                    approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
-                    is_active=True,
-                )
-                replaced_worksite.is_active = False
-                replaced_worksite.save(update_fields=("is_active",))
-                audit(
-                    request.user,
-                    "worksite.replaced",
-                    replaced_worksite,
-                    replacement_id=worksite.pk,
-                )
-            worksite.approval_status = status
-            worksite.is_active = status == WorksiteLocation.ApprovalStatus.APPROVED
-            worksite.reviewed_by = request.user
-            worksite.reviewed_at = timezone.now()
-            worksite.rejection_reason = review_reason if status != WorksiteLocation.ApprovalStatus.APPROVED else ""
-            if approved_radius is not None:
-                worksite.radius_meters = approved_radius
-            worksite.save(update_fields=(
-                "approval_status",
-                "is_active",
+                submission.status = FaceEnrollmentSubmission.Status.RETAKE_REQUESTED
+            submission.reviewed_by = request.user
+            submission.reviewed_at = now
+            submission.review_reason = review_reason
+            submission.save(update_fields=(
+                "status",
                 "reviewed_by",
                 "reviewed_at",
-                "rejection_reason",
-                "radius_meters",
+                "review_reason",
             ))
-            audit_action = (
-                "worksite.corrections_requested"
-                if action == "request_worksite_corrections"
-                else f"worksite.registration_{status}"
-            )
-            audit(request.user, audit_action, worksite, reason=review_reason or None)
-            if action == "request_worksite_corrections":
-                messages.success(request, f"Corrections were requested for {worksite.name}.")
-            else:
-                messages.success(request, f"{worksite.name} was {status}.")
-        return redirect("portal:admin_approvals")
+            audit(request.user, f"face_enrollment_submission.{submission.status}", submission)
+        messages.success(request, f"Face enrollment submission {submission.get_status_display().lower()}.")
+        return redirect("portal:admin_face_approvals")
 
-    worksite_requests = list(
-        WorksiteLocation.objects.filter(
-            Q(intern__isnull=False) | Q(company__isnull=False),
-            approval_status=WorksiteLocation.ApprovalStatus.PENDING,
-        ).select_related(
-            "company",
-            "intern__user",
-            "application__posting__company",
+    if action in {"approve_face_reset", "reject_face_reset"}:
+        status = (
+            FaceReenrollmentRequest.Status.APPROVED
+            if action == "approve_face_reset"
+            else FaceReenrollmentRequest.Status.REJECTED
         )
-    )
-    for worksite in worksite_requests:
-        worksite.replacement_options = (
-            WorksiteLocation.objects.filter(
-                company_id=worksite.company_id,
-                approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
-                is_active=True,
-            ).exclude(pk=worksite.pk)
-            if worksite.company_id
-            else WorksiteLocation.objects.none()
-        )
+        with transaction.atomic():
+            approval_request = get_object_or_404(
+                FaceReenrollmentRequest.objects.select_for_update(),
+                pk=request.POST.get("request_id"),
+                status=FaceReenrollmentRequest.Status.PENDING,
+            )
+            approval_request.status = status
+            approval_request.reviewed_by = request.user
+            approval_request.reviewed_at = timezone.now()
+            approval_request.review_reason = review_reason
+            approval_request.save(update_fields=(
+                "status",
+                "reviewed_by",
+                "reviewed_at",
+                "review_reason",
+            ))
+            audit(request.user, f"face_reenrollment.{status}", approval_request)
+        messages.success(request, f"Face re-registration request {status}.")
+        return redirect("portal:admin_face_approvals")
+
+    return HttpResponseBadRequest("Unknown face approval action.")
+
+
+@admin_required
+def admin_face_approvals(request):
+    if request.method == "POST":
+        return _handle_face_approval_post(request)
 
     face_enrollment_records = list(FaceEnrollment.objects.select_related("intern__user").order_by(
         "intern__user__last_name",
@@ -969,7 +1181,7 @@ def admin_approvals(request):
             status=FaceEnrollmentSubmission.Status.PENDING,
         ).exists()
 
-    return render(request, "portal/admin/approvals.html", {
+    return render(request, "portal/admin/face_approvals.html", {
         "face_requests": FaceReenrollmentRequest.objects.filter(
             status=FaceReenrollmentRequest.Status.PENDING,
         ).select_related("intern__user", "reviewed_by"),
@@ -985,10 +1197,91 @@ def admin_approvals(request):
             "intern__user",
             "reviewed_by",
         ).order_by("-submitted_at")[:100],
-        "worksite_requests": worksite_requests,
-        "worksite_history": WorksiteLocation.objects.filter(intern__isnull=False).exclude(
-            approval_status=WorksiteLocation.ApprovalStatus.PENDING,
-        ).select_related("company", "intern__user", "reviewed_by").order_by("-created_at")[:100],
+    })
+
+
+@admin_required
+def admin_approvals(request):
+    if request.method == "POST":
+        return HttpResponseBadRequest("Select an approval category to review and submit decisions.")
+
+    pending_worksite_count = WorksiteLocation.objects.filter(
+        Q(intern__isnull=False) | Q(company__isnull=False),
+        approval_status=WorksiteLocation.ApprovalStatus.PENDING,
+    ).count()
+    pending_face_submission_count = FaceEnrollmentSubmission.objects.filter(
+        status=FaceEnrollmentSubmission.Status.PENDING,
+    ).count()
+    pending_face_request_count = FaceReenrollmentRequest.objects.filter(
+        status=FaceReenrollmentRequest.Status.PENDING,
+    ).count()
+    pending_face_count = pending_face_submission_count + pending_face_request_count
+    pending_dtr_count = pending_attendance_approval_count(AttendanceLog.objects.all())
+    pending_daily_report_count = DailyReport.objects.filter(
+        status=DailyReport.Status.SUBMITTED,
+    ).count()
+    pending_company_verification_count = CompanyProfile.objects.filter(verified=False).count()
+
+    approval_categories = (
+        {
+            "slug": "worksites",
+            "title": "Worksite Approvals",
+            "description": "Pending worksite submissions requiring Admin review.",
+            "pending_count": pending_worksite_count,
+            "url": f"{reverse('portal:worksite_management')}?status=pending",
+            "action_label": "Review",
+            "detail_note": "Opens Worksite Management filtered to Pending Review.",
+        },
+        {
+            "slug": "face-enrollment",
+            "title": "Face Enrollment Approvals",
+            "description": "Intern face enrollment submissions and reset requests awaiting review.",
+            "pending_count": pending_face_count,
+            "url": reverse("portal:admin_face_approvals"),
+            "action_label": "Review",
+            "detail_note": (
+                f"{pending_face_submission_count} enrollment submission(s), "
+                f"{pending_face_request_count} retake request(s)."
+            ),
+        },
+        {
+            "slug": "dtr",
+            "title": "Attendance / DTR Approvals",
+            "description": "Pending time-in and time-out records and location exceptions.",
+            "pending_count": pending_dtr_count,
+            "url": reverse("portal:dtr_queue"),
+            "action_label": "Review",
+            "detail_note": "Opens the Attendance / DTR review queue.",
+        },
+        {
+            "slug": "daily-reports",
+            "title": "Daily Journal Reviews",
+            "description": "Intern daily accomplishment reports awaiting review.",
+            "pending_count": pending_daily_report_count,
+            "url": reverse("portal:coordinator_daily_reports"),
+            "action_label": "Review",
+            "detail_note": "Opens the Daily report review queue.",
+        },
+        {
+            "slug": "company-verification",
+            "title": "Company Verifications",
+            "description": "Registered partner organizations awaiting verification review.",
+            "pending_count": pending_company_verification_count,
+            "url": reverse("portal:admin_verify"),
+            "action_label": "Review",
+            "detail_note": "Opens Company partner verification.",
+        },
+    )
+
+    return render(request, "portal/admin/approvals.html", {
+        "approval_categories": approval_categories,
+        "total_pending_approvals": (
+            pending_worksite_count
+            + pending_face_count
+            + pending_dtr_count
+            + pending_daily_report_count
+            + pending_company_verification_count
+        ),
     })
 
 
@@ -1820,9 +2113,10 @@ def attendance(request):
 
 @admin_required
 def coordinator_face_enrollment(request):
+    interns_base = _intern_profiles_base().select_related("user")
     if request.method == "POST":
         action = request.POST.get("action")
-        intern = get_object_or_404(InternProfile.objects.select_related("user"), pk=request.POST.get("intern_id"))
+        intern = get_object_or_404(interns_base, pk=request.POST.get("intern_id"))
         if action == "delete":
             _delete_intern_face_enrollment(request, intern)
             return redirect("portal:coordinator_face_enrollment")
@@ -1885,7 +2179,7 @@ def coordinator_face_enrollment(request):
         messages.success(request, "Encrypted face embedding saved with your updated attendance-capture consent.")
         return redirect("portal:coordinator_face_enrollment")
 
-    interns = InternProfile.objects.select_related("user").prefetch_related("face_enrollment").order_by(
+    interns = interns_base.prefetch_related("face_enrollment").order_by(
         "user__last_name",
         "user__first_name",
         "user__username",
@@ -2206,7 +2500,7 @@ def _dtr_roster_context(request, interns, *, coordinator=False):
             postings__applications__status=Application.Status.ACCEPTED,
         ).distinct().order_by("organization")
         external_hosts = list(
-            InternProfile.objects.filter(
+            interns.filter(
                 placement_type=InternProfile.PlacementType.EXTERNAL,
             ).exclude(external_host="").order_by().values_list(
                 "external_host",
@@ -2298,7 +2592,7 @@ def company_dtr_summary(request):
 def coordinator_dtr_summary(request):
     context, error = _dtr_roster_context(
         request,
-        InternProfile.objects.all(),
+        _intern_profiles_base(),
         coordinator=True,
     )
     if error:
@@ -2331,144 +2625,284 @@ def company_dtr_detail(request, intern_id):
 
 @role_required(User.Role.COORDINATOR)
 def coordinator_dtr_detail(request, intern_id):
-    intern = get_object_or_404(InternProfile.objects.select_related("user"), pk=intern_id)
+    intern = get_object_or_404(_intern_profiles_base().select_related("user"), pk=intern_id)
     return _render_dtr_detail(request, intern, coordinator=True)
+
+
+def _directory_users_base(role):
+    """Return non-admin directory users strictly scoped to Intern or Company."""
+    return User.objects.filter(
+        role=role,
+        is_staff=False,
+        is_superuser=False,
+    )
+
+
+def _intern_profiles_base():
+    """Return InternProfile rows belonging strictly to non-admin intern accounts."""
+    return InternProfile.objects.filter(
+        user__role=User.Role.INTERN,
+        user__is_staff=False,
+        user__is_superuser=False,
+    )
+
+
+def _format_company_business_address(company):
+    if not company:
+        return "—"
+    street = (company.company_address or company.address or "").strip()
+    parts = [street] if street else []
+    if company.barangay:
+        parts.append(f"Barangay {company.barangay}")
+    if company.city_municipality:
+        parts.append(company.city_municipality)
+    if company.province:
+        parts.append(company.province)
+    formatted = ", ".join(parts)
+    if formatted and company.postal_code:
+        formatted = f"{formatted} {company.postal_code}"
+    return formatted or "—"
 
 
 @role_required(User.Role.COORDINATOR)
 def coordinator_users(request):
-    users = User.objects.filter(
-        Q(role__in=(User.Role.INTERN, User.Role.COMPANY, User.Role.COORDINATOR))
-        | Q(is_staff=True)
-        | Q(is_superuser=True),
-    )
-    role_filter = request.GET.get("role", "")
-    role_values = {
-        User.Role.INTERN,
-        User.Role.COMPANY,
-        "admin",
-    }
-    if role_filter and role_filter not in role_values:
-        return HttpResponseBadRequest("Invalid user role filter.")
-    if role_filter == "admin":
-        users = users.filter(
-            Q(is_staff=True)
-            | Q(is_superuser=True)
-            | Q(role=User.Role.COORDINATOR)
-        )
-    elif role_filter:
-        users = users.filter(role=role_filter, is_staff=False)
+    requested_role = request.GET.get("role", "").strip().lower()
+    if requested_role and requested_role not in {User.Role.INTERN, User.Role.COMPANY}:
+        return HttpResponseBadRequest("Invalid user directory category.")
+    requested_category = (
+        request.GET.get("category")
+        or requested_role
+        or User.Role.INTERN
+    ).strip().lower()
+    if requested_category not in {User.Role.INTERN, User.Role.COMPANY}:
+        return HttpResponseBadRequest("Invalid user directory category.")
 
-    placement_filter = request.GET.get("placement", "")
-    if placement_filter not in {"", *InternProfile.PlacementType.values}:
-        return HttpResponseBadRequest("Invalid placement type filter.")
-    if placement_filter:
-        users = users.filter(
-            role=User.Role.INTERN,
-            intern_profile__placement_type=placement_filter,
-        )
+    intern_base = _directory_users_base(User.Role.INTERN)
+    company_base = _directory_users_base(User.Role.COMPANY)
+    intern_count = intern_base.count()
+    company_count = company_base.count()
 
-    face_filter = request.GET.get("face", "")
-    if face_filter not in {"", "enrolled", "not_enrolled"}:
-        return HttpResponseBadRequest("Invalid face-enrollment filter.")
-    if face_filter:
-        enrollment_is_null = face_filter == "not_enrolled"
-        users = users.filter(
-            role=User.Role.INTERN,
-            intern_profile__face_enrollment__isnull=enrollment_is_null,
-        )
+    status_filter = request.GET.get("status", "").strip().lower()
+    if status_filter not in {"", "active", "inactive"}:
+        return HttpResponseBadRequest("Invalid account status filter.")
 
     search = request.GET.get("q", "").strip()
-    if search:
-        users = users.filter(
-            Q(first_name__icontains=search)
-            | Q(last_name__icontains=search)
-            | Q(email__icontains=search)
-            | Q(intern_profile__student_id__icontains=search)
-        )
+    placement_filter = ""
+    face_filter = ""
+    verified_filter = ""
+    course_filter = ""
+    course_choices = []
 
-    users = users.order_by("last_name", "first_name", "username").distinct().select_related(
-        "intern_profile__face_enrollment",
-        "company_profile",
-    ).prefetch_related(
-        "intern_profile__applications__posting__company",
-        "intern_profile__attendance_worksites",
-    )
+    if requested_category == User.Role.INTERN:
+        users = intern_base
+        placement_filter = request.GET.get("placement", "").strip()
+        if placement_filter not in {"", *InternProfile.PlacementType.values}:
+            return HttpResponseBadRequest("Invalid placement type filter.")
+        if placement_filter:
+            users = users.filter(intern_profile__placement_type=placement_filter)
+
+        face_filter = request.GET.get("face", "").strip()
+        if face_filter not in {"", "enrolled", "not_enrolled"}:
+            return HttpResponseBadRequest("Invalid face-enrollment filter.")
+        if face_filter:
+            users = users.filter(
+                intern_profile__face_enrollment__isnull=(face_filter == "not_enrolled"),
+            )
+
+        course_choices = sorted({
+            course.strip()
+            for course in InternProfile.objects.filter(
+                user__in=intern_base,
+            ).exclude(course="").values_list("course", flat=True)
+            if course.strip()
+        })
+        course_filter = request.GET.get("course", "").strip()
+        if course_filter:
+            users = users.filter(intern_profile__course__iexact=course_filter)
+
+        if status_filter:
+            users = users.filter(is_active=(status_filter == "active"))
+
+        if search:
+            users = users.annotate(
+                full_name=Concat("first_name", Value(" "), "last_name"),
+            ).filter(
+                Q(first_name__icontains=search)
+                | Q(last_name__icontains=search)
+                | Q(username__icontains=search)
+                | Q(full_name__icontains=search)
+                | Q(email__icontains=search)
+                | Q(intern_profile__student_id__icontains=search)
+                | Q(intern_profile__course__icontains=search)
+                | Q(intern_profile__external_host__icontains=search)
+                | (
+                    Q(intern_profile__applications__status=Application.Status.ACCEPTED)
+                    & (
+                        Q(intern_profile__applications__posting__company__company_name__icontains=search)
+                        | Q(intern_profile__applications__posting__company__organization__icontains=search)
+                    )
+                )
+            )
+
+        users = users.order_by("last_name", "first_name", "username").distinct().select_related(
+            "intern_profile__face_enrollment",
+        ).prefetch_related(
+            "intern_profile__applications__posting__company",
+            "intern_profile__attendance_worksites",
+        )
+    else:
+        users = company_base
+        verified_filter = request.GET.get("verified", "").strip().lower()
+        if verified_filter not in {"", "verified", "unverified"}:
+            return HttpResponseBadRequest("Invalid company verification filter.")
+        if verified_filter:
+            users = users.filter(company_profile__verified=(verified_filter == "verified"))
+
+        if status_filter:
+            users = users.filter(is_active=(status_filter == "active"))
+
+        if search:
+            users = users.annotate(
+                full_name=Concat("first_name", Value(" "), "last_name"),
+            ).filter(
+                Q(company_profile__company_name__icontains=search)
+                | Q(company_profile__organization__icontains=search)
+                | Q(company_profile__contact_person_name__icontains=search)
+                | Q(first_name__icontains=search)
+                | Q(last_name__icontains=search)
+                | Q(username__icontains=search)
+                | Q(full_name__icontains=search)
+                | Q(email__icontains=search)
+                | Q(company_profile__official_email__icontains=search)
+                | Q(company_profile__company_address__icontains=search)
+                | Q(company_profile__address__icontains=search)
+                | Q(company_profile__barangay__icontains=search)
+                | Q(company_profile__city_municipality__icontains=search)
+                | Q(company_profile__province__icontains=search)
+            )
+
+        users = users.order_by(
+            "company_profile__company_name",
+            "company_profile__organization",
+            "username",
+        ).distinct().select_related("company_profile")
+
     page = Paginator(users, 15).get_page(request.GET.get("page"))
     page_users = list(page.object_list)
-    interns_by_user = {}
-    companies_by_user = {}
-    for user in page_users:
-        try:
-            interns_by_user[user.pk] = user.intern_profile
-        except InternProfile.DoesNotExist:
-            pass
-        try:
-            companies_by_user[user.pk] = user.company_profile
-        except CompanyProfile.DoesNotExist:
-            pass
-    hours_by_intern = _approved_hours_by_intern(
-        [intern.pk for intern in interns_by_user.values()],
-    )
-    for user in page_users:
-        intern = interns_by_user.get(user.pk)
-        company = companies_by_user.get(user.pk)
-        user.directory_intern = intern
-        user.directory_company = company
-        user.directory_role = (
-            "Admin"
-            if user.is_admin
-            else "Company"
-            if user.role == User.Role.COMPANY
-            else "Intern"
+
+    if requested_category == User.Role.INTERN:
+        interns_by_user = {}
+        for user in page_users:
+            try:
+                interns_by_user[user.pk] = user.intern_profile
+            except InternProfile.DoesNotExist:
+                pass
+        hours_by_intern = _approved_hours_by_intern(
+            [intern.pk for intern in interns_by_user.values()],
         )
-        user.directory_placement = (
-            (
-                "Internal"
-                if intern.placement_type == InternProfile.PlacementType.PLATFORM
-                else "External"
+        for user in page_users:
+            intern = interns_by_user.get(user.pk)
+            user.directory_intern = intern
+            user.directory_placement = (
+                (
+                    "Internal"
+                    if intern.placement_type == InternProfile.PlacementType.PLATFORM
+                    else "External"
+                )
+                if intern
+                else "—"
             )
-            if intern
-            else "—"
-        )
-        if company:
-            user.directory_company_name = company.organization
-        elif intern and intern.placement_type == InternProfile.PlacementType.EXTERNAL:
-            user.directory_company_name = intern.external_host or "External placement"
-        elif intern:
-            user.directory_company_name = ", ".join(sorted({
-                application.posting.company.organization
-                for application in intern.applications.all()
-                if application.status == Application.Status.ACCEPTED
-            })) or "—"
-        else:
-            user.directory_company_name = "—"
-        user.directory_face_enrolled = bool(
-            intern and hasattr(intern, "face_enrollment")
-        )
-        user.directory_hours = hours_by_intern.get(intern.pk, 0) if intern else None
-        user.directory_resettable_worksite = (
-            any(
-                worksite.is_active
-                or worksite.approval_status == WorksiteLocation.ApprovalStatus.PENDING
-                for worksite in intern.attendance_worksites.all()
+            if intern and intern.placement_type == InternProfile.PlacementType.EXTERNAL:
+                user.directory_company_name = intern.external_host or "External placement"
+            elif intern:
+                user.directory_company_name = ", ".join(sorted({
+                    application.posting.company.company_name or application.posting.company.organization
+                    for application in intern.applications.all()
+                    if application.status == Application.Status.ACCEPTED
+                })) or "—"
+            else:
+                user.directory_company_name = "—"
+            user.directory_course = (intern.course if intern and intern.course else "—")
+            user.directory_year_level = (
+                intern.get_year_level_display()
+                if intern and intern.year_level
+                else "—"
             )
-            if intern
-            else False
-        )
+            user.directory_face_enrolled = bool(
+                intern and hasattr(intern, "face_enrollment")
+            )
+            completed = hours_by_intern.get(intern.pk, 0) if intern else None
+            user.directory_completed_hours = completed
+            user.directory_hours = completed
+            user.directory_required_hours = OJT_RENDERED_HOURS_CAP if intern else None
+            user.directory_remaining_hours = (
+                round(max(OJT_RENDERED_HOURS_CAP - completed, 0), 2)
+                if completed is not None
+                else None
+            )
+            user.directory_resettable_worksite = (
+                any(
+                    worksite.is_active
+                    or worksite.approval_status == WorksiteLocation.ApprovalStatus.PENDING
+                    for worksite in intern.attendance_worksites.all()
+                )
+                if intern
+                else False
+            )
+    else:
+        for user in page_users:
+            try:
+                company = user.company_profile
+            except CompanyProfile.DoesNotExist:
+                company = None
+            user.directory_company = company
+            user.directory_company_name = (
+                (company.company_name or company.organization)
+                if company
+                else (user.get_full_name() or user.username)
+            )
+            user.directory_representative = (
+                (company.contact_person_name if company and company.contact_person_name else "")
+                or user.get_full_name()
+                or "—"
+            )
+            user.directory_representative_position = (
+                company.contact_person_position if company and company.contact_person_position else ""
+            )
+            user.directory_email = (
+                (company.official_email if company and company.official_email else "")
+                or user.email
+                or "—"
+            )
+            user.directory_contact_number = (
+                (company.contact_number if company and company.contact_number else "")
+                or user.phone
+                or "—"
+            )
+            user.directory_business_address = _format_company_business_address(company)
+            user.directory_verified = bool(company and company.verified)
+            user.directory_industry = (
+                company.get_industry_type_display()
+                if company and company.industry_type
+                else ""
+            )
+
     query_params = request.GET.copy()
     query_params.pop("page", None)
+    query_params.pop("role", None)
+    query_params["category"] = requested_category
     return render(request, "portal/coordinator/users.html", {
         "users_page": page,
+        "selected_category": requested_category,
+        "intern_count": intern_count,
+        "company_count": company_count,
         "search": search,
-        "selected_role": role_filter,
         "selected_placement": placement_filter,
         "selected_face": face_filter,
-        "role_choices": (
-            (User.Role.INTERN, "Intern"),
-            (User.Role.COMPANY, "Company"),
-            ("admin", "Admin"),
-        ),
+        "selected_status": status_filter,
+        "selected_verified": verified_filter,
+        "selected_course": course_filter,
+        "course_choices": course_choices,
         "placement_choices": (
             (InternProfile.PlacementType.PLATFORM, "Internal"),
             (InternProfile.PlacementType.EXTERNAL, "External"),
@@ -2476,6 +2910,14 @@ def coordinator_users(request):
         "face_choices": (
             ("enrolled", "Enrolled"),
             ("not_enrolled", "Not Enrolled"),
+        ),
+        "status_choices": (
+            ("active", "Active"),
+            ("inactive", "Inactive"),
+        ),
+        "verified_choices": (
+            ("verified", "Verified"),
+            ("unverified", "Unverified"),
         ),
         "query_string": query_params.urlencode(),
         "rendered_hours_cap": OJT_RENDERED_HOURS_CAP,
@@ -2485,7 +2927,14 @@ def coordinator_users(request):
 @admin_required
 @require_POST
 def coordinator_reset_user_face(request, intern_id):
-    intern = get_object_or_404(InternProfile.objects.select_related("user"), pk=intern_id)
+    intern = get_object_or_404(
+        InternProfile.objects.select_related("user").filter(
+            user__role=User.Role.INTERN,
+            user__is_staff=False,
+            user__is_superuser=False,
+        ),
+        pk=intern_id,
+    )
     _delete_intern_face_enrollment(request, intern)
     return redirect("portal:coordinator_users")
 
@@ -2493,7 +2942,14 @@ def coordinator_reset_user_face(request, intern_id):
 @admin_required
 @require_POST
 def coordinator_reset_user_worksite(request, intern_id):
-    intern = get_object_or_404(InternProfile.objects.select_related("user"), pk=intern_id)
+    intern = get_object_or_404(
+        InternProfile.objects.select_related("user").filter(
+            user__role=User.Role.INTERN,
+            user__is_staff=False,
+            user__is_superuser=False,
+        ),
+        pk=intern_id,
+    )
     review_reason = request.POST.get("review_reason", "").strip()
     if not 1 <= len(review_reason) <= 1000:
         return HttpResponseBadRequest("Provide instructions of no more than 1000 characters for the new worksite submission.")
@@ -2985,22 +3441,46 @@ def application_decide(request, application_id, decision):
 def coordinator_dashboard(request):
     external_interns = InternProfile.objects.filter(
         placement_type=InternProfile.PlacementType.EXTERNAL,
+        user__role=User.Role.INTERN,
+        user__is_staff=False,
+        user__is_superuser=False,
     )
+    pending_dtr_count = pending_attendance_approval_count(AttendanceLog.objects.all())
+    pending_daily_report_count = DailyReport.objects.filter(status=DailyReport.Status.SUBMITTED).count()
+    pending_worksite_request_count = WorksiteLocation.objects.filter(
+        Q(intern__isnull=False) | Q(company__isnull=False),
+        approval_status=WorksiteLocation.ApprovalStatus.PENDING,
+    ).count()
+    pending_face_reenrollment_count = FaceReenrollmentRequest.objects.filter(
+        status=FaceReenrollmentRequest.Status.PENDING,
+    ).count()
+    pending_face_submission_count = FaceEnrollmentSubmission.objects.filter(
+        status=FaceEnrollmentSubmission.Status.PENDING,
+    ).count()
+    pending_company_verification_count = CompanyProfile.objects.filter(verified=False).count()
     context = {
-        "intern_count": InternProfile.objects.count(),
-        "pending_dtr_count": pending_attendance_approval_count(AttendanceLog.objects.all()),
-        "pending_daily_report_count": DailyReport.objects.filter(status=DailyReport.Status.SUBMITTED).count(),
+        "intern_count": InternProfile.objects.filter(
+            user__role=User.Role.INTERN,
+            user__is_staff=False,
+            user__is_superuser=False,
+        ).count(),
+        "pending_dtr_count": pending_dtr_count,
+        "pending_daily_report_count": pending_daily_report_count,
         "external_interns_without_worksite_count": external_interns.exclude(
             attendance_worksites__is_active=True,
         ).distinct().count(),
         "active_worksite_count": WorksiteLocation.objects.filter(is_active=True).count(),
-        "pending_worksite_request_count": WorksiteLocation.objects.filter(
-            intern__isnull=False,
-            approval_status=WorksiteLocation.ApprovalStatus.PENDING,
-        ).count(),
-        "pending_face_reenrollment_count": FaceReenrollmentRequest.objects.filter(
-            status=FaceReenrollmentRequest.Status.PENDING,
-        ).count(),
+        "pending_worksite_request_count": pending_worksite_request_count,
+        "pending_face_reenrollment_count": pending_face_reenrollment_count,
+        "pending_face_submission_count": pending_face_submission_count,
+        "pending_approval_center_count": (
+            pending_worksite_request_count
+            + pending_face_reenrollment_count
+            + pending_face_submission_count
+            + pending_dtr_count
+            + pending_daily_report_count
+            + pending_company_verification_count
+        ),
     }
     return render(request, "portal/coordinator/dashboard.html", context)
 
@@ -3061,7 +3541,7 @@ def approve_dtr(request, log_id):
 
 @role_required(User.Role.COORDINATOR)
 def scorecards(request):
-    interns = InternProfile.objects.select_related("user").order_by("user__last_name", "user__first_name")
+    interns = _intern_profiles_base().select_related("user").order_by("user__last_name", "user__first_name")
     _raise_for_unavailable_scorecard_intern(interns, request)
     selection_form = ScorecardSelectionForm(
         request.POST if request.method == "POST" else None,

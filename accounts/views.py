@@ -10,11 +10,20 @@ from django.core.exceptions import ValidationError
 from django.core.mail import send_mail
 from django.core.validators import validate_email
 from django.db import transaction
+from django.http import JsonResponse
 from django.shortcuts import redirect, render
 from django.utils import timezone
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_GET, require_POST
 
 from portal.models import CompanyProfile, INSTITUTION_NAME, InternProfile
+
+from .locations import (
+    get_barangays_for_city,
+    get_cities_for_province,
+    get_city,
+    get_province_name,
+    get_provinces,
+)
 
 from .forms import (
     CompanyRegistrationForm,
@@ -64,6 +73,9 @@ def _save_registration(form):
             "barangay",
             "city_municipality",
             "province",
+            "province_code",
+            "city_municipality_code",
+            "barangay_code",
             "postal_code",
             "industry_type",
             "contact_person_name",
@@ -73,7 +85,7 @@ def _save_registration(form):
             "company_website",
             "moa_reference_number",
         ):
-            setattr(profile, field_name, form.cleaned_data[field_name])
+            setattr(profile, field_name, form.cleaned_data.get(field_name, ""))
         profile.save()
     return user
 
@@ -321,3 +333,47 @@ def password_reset_success(request):
     if request.user.is_authenticated:
         return redirect("portal:dashboard")
     return render(request, "accounts/password_reset_success.html")
+
+
+@require_GET
+def location_provinces(request):
+    return JsonResponse({
+        "provinces": [
+            {"code": code, "name": name}
+            for code, name in get_provinces()
+        ],
+    })
+
+
+@require_GET
+def location_cities(request):
+    province_code = request.GET.get("province", "").strip()
+    if not province_code or get_province_name(province_code) is None:
+        return JsonResponse(
+            {"error": "Select a valid Philippine province.", "cities": []},
+            status=400,
+        )
+    return JsonResponse({
+        "province": province_code,
+        "cities": [
+            {"code": code, "name": name}
+            for code, name in get_cities_for_province(province_code)
+        ],
+    })
+
+
+@require_GET
+def location_barangays(request):
+    city_code = request.GET.get("city", "").strip()
+    if not city_code or get_city(city_code) is None:
+        return JsonResponse(
+            {"error": "Select a valid city or municipality.", "barangays": []},
+            status=400,
+        )
+    return JsonResponse({
+        "city": city_code,
+        "barangays": [
+            {"code": code, "name": name}
+            for code, name in get_barangays_for_city(city_code)
+        ],
+    })

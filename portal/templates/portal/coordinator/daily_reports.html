@@ -1,7 +1,20 @@
 {% extends "base.html" %}
 {% block title %}Daily report review | Fieldwork{% endblock %}
 {% block content %}
-<div class="page-heading"><div><p class="eyebrow">ADMIN WORKSPACE</p><h1>Daily report review</h1><p class="muted">Review work and progress submitted by interns.</p></div></div>
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="{% url 'portal:coordinator_dashboard' %}">Overview</a>
+  <span aria-hidden="true">/</span>
+  <a href="{% url 'portal:admin_approvals' %}">Approval Center</a>
+  <span aria-hidden="true">/</span>
+  <span aria-current="page">Daily Journal Reviews</span>
+</nav>
+<div class="page-heading">
+  <div><p class="eyebrow">APPROVAL CENTER</p><h1>Daily report review</h1><p class="muted">Review work and progress submitted by interns.</p></div>
+  <div class="heading-actions">
+    <a class="button button-secondary" href="{% url 'portal:admin_daily_reports' %}">All intern journals</a>
+    <a class="button button-secondary" href="{% url 'portal:admin_approvals' %}">Back to Approval Center</a>
+  </div>
+</div>
 <section class="requirement-list" aria-label="Daily reports waiting for review">
 {% for report in reports %}
 <article class="panel requirement-item">

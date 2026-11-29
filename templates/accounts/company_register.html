@@ -14,36 +14,307 @@
   </div>
   <div class="auth-panel register-panel">
     <h2>Register your company</h2>
-    <p class="muted">Create a host organization partner account.</p>
-    <form method="post" class="stack-form">
+    <p class="muted">Create a host organization partner account. Fields marked with <span class="required-mark" aria-hidden="true">*</span> are required.</p>
+    <form method="post" class="stack-form register-form" id="company-register-form">
       {% csrf_token %}
       {{ form.non_field_errors }}
-      {% for field in form %}
-      {% if field.name == "role" %}
-        {{ field }}
-      {% elif field.name == "password1" or field.name == "password2" %}
-      <div class="login-field">
-        {{ field.label_tag }}
-        <span class="password-input-wrap">
-          {{ field }}
-          <button class="password-visibility-toggle" type="button" data-password-toggle aria-controls="{{ field.id_for_label }}" aria-label="Show password" aria-pressed="false" title="Show password">
-            <svg data-password-icon width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" focusable="false"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"></path><circle data-password-pupil cx="12" cy="12" r="3"></circle><path data-password-slash d="m3 3 18 18" hidden></path></svg>
-          </button>
-        </span>
-        {{ field.errors }}
-      </div>
-      {% else %}
-      <div class="login-field">
-        {{ field.label_tag }}{{ field }}{{ field.errors }}
-        {% if field.help_text %}<small class="helptext">{{ field.help_text|safe }}</small>{% endif %}
+      {{ form.role }}
+
+      <fieldset class="register-fieldset">
+        <legend>Company Details</legend>
+        <div class="registration-grid">
+          <p class="registration-field" data-registration-field>
+            <label for="{{ form.company_name.id_for_label }}">{{ form.company_name.label }} <span class="required-mark" aria-hidden="true">*</span></label>
+            {{ form.company_name }}{{ form.company_name.errors }}
+          </p>
+          <p class="registration-field" data-registration-field>
+            <label for="{{ form.industry_type.id_for_label }}">{{ form.industry_type.label }} <span class="required-mark" aria-hidden="true">*</span></label>
+            {{ form.industry_type }}{{ form.industry_type.errors }}
+          </p>
+          <p class="registration-field" data-registration-field>
+            <label for="{{ form.company_website.id_for_label }}">{{ form.company_website.label }}</label>
+            {{ form.company_website }}{{ form.company_website.errors }}
+          </p>
+          <p class="registration-field" data-registration-field>
+            <label for="{{ form.moa_reference_number.id_for_label }}">{{ form.moa_reference_number.label }}</label>
+            {{ form.moa_reference_number }}{{ form.moa_reference_number.errors }}
+          </p>
+        </div>
+      </fieldset>
+
+      <fieldset class="register-fieldset" data-psgc-cascade data-cities-url="{% url 'accounts:location_cities' %}" data-barangays-url="{% url 'accounts:location_barangays' %}">
+        <legend>Business Address (Philippines)</legend>
+        <p class="helptext cascade-hint">Select your province first, then choose your city or municipality and barangay.</p>
+        <div class="registration-grid">
+          <div class="registration-field" data-registration-field>
+            <label for="{{ form.province.id_for_label }}">{{ form.province.label }} <span class="required-mark" aria-hidden="true">*</span></label>
+            {{ form.province }}{{ form.province.errors }}
+          </div>
+          <div class="registration-field" data-registration-field>
+            <label for="{{ form.city_municipality.id_for_label }}">{{ form.city_municipality.label }} <span class="required-mark" aria-hidden="true">*</span></label>
+            {{ form.city_municipality }}{{ form.city_municipality.errors }}
+          </div>
+          <div class="registration-field" data-registration-field>
+            <label for="{{ form.barangay.id_for_label }}">{{ form.barangay.label }} <span class="required-mark" aria-hidden="true">*</span></label>
+            {{ form.barangay }}{{ form.barangay.errors }}
+          </div>
+          <div class="registration-field" data-registration-field>
+            <label for="{{ form.postal_code.id_for_label }}">{{ form.postal_code.label }}</label>
+            {{ form.postal_code }}{{ form.postal_code.errors }}
+            <span class="helptext">Optional · 4-digit Philippine postal code</span>
+          </div>
+          <div class="registration-field registration-full-width registration-address" data-registration-field>
+            <label for="{{ form.company_address.id_for_label }}">{{ form.company_address.label }} <span class="required-mark" aria-hidden="true">*</span></label>
+            {{ form.company_address }}{{ form.company_address.errors }}
+          </div>
+        </div>
+        <div id="address-cascade-status" class="cascade-status" aria-live="polite" hidden>
+          <span class="cascade-spinner" aria-hidden="true" hidden></span>
+          <span class="cascade-status-text"></span>
+        </div>
+      </fieldset>
+
+      <fieldset class="register-fieldset">
+        <legend>Representative &amp; Account Credentials</legend>
+        <div class="registration-grid">
+          <p class="registration-field" data-registration-field>
+            <label for="{{ form.contact_person_name.id_for_label }}">{{ form.contact_person_name.label }} <span class="required-mark" aria-hidden="true">*</span></label>
+            {{ form.contact_person_name }}{{ form.contact_person_name.errors }}
+          </p>
+          <p class="registration-field" data-registration-field>
+            <label for="{{ form.contact_person_position.id_for_label }}">{{ form.contact_person_position.label }} <span class="required-mark" aria-hidden="true">*</span></label>
+            {{ form.contact_person_position }}{{ form.contact_person_position.errors }}
+          </p>
+          <p class="registration-field" data-registration-field>
+            <label for="{{ form.official_email.id_for_label }}">{{ form.official_email.label }} <span class="required-mark" aria-hidden="true">*</span></label>
+            {{ form.official_email }}{{ form.official_email.errors }}
+          </p>
+          <p class="registration-field" data-registration-field>
+            <label for="{{ form.contact_number.id_for_label }}">{{ form.contact_number.label }} <span class="required-mark" aria-hidden="true">*</span></label>
+            {{ form.contact_number }}{{ form.contact_number.errors }}
+          </p>
+          <p class="registration-field registration-full-width" data-registration-field>
+            <label for="{{ form.username.id_for_label }}">{{ form.username.label }} <span class="required-mark" aria-hidden="true">*</span></label>
+            {{ form.username }}{{ form.username.errors }}
+            {% if form.username.help_text %}<span class="helptext">{{ form.username.help_text|safe }}</span>{% endif %}
+          </p>
+          <div class="registration-field" data-registration-field>
+            <label for="{{ form.password1.id_for_label }}">{{ form.password1.label }} <span class="required-mark" aria-hidden="true">*</span></label>
+            <span class="password-input-wrap">
+              {{ form.password1 }}
+              <button class="password-visibility-toggle" type="button" data-password-toggle aria-controls="{{ form.password1.id_for_label }}" aria-label="Show password" aria-pressed="false" title="Show password">
+                <svg data-password-icon width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" focusable="false"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"></path><circle data-password-pupil cx="12" cy="12" r="3"></circle><path data-password-slash d="m3 3 18 18" hidden></path></svg>
+              </button>
+            </span>
+            <div data-password-server-errors="password1">{{ form.password1.errors }}</div>
+            <span class="password-feedback" id="password1-feedback" data-password1-feedback aria-live="polite"></span>
+            <span class="register-password-help">At least 8 characters; not numeric-only.</span>
+          </div>
+          <div class="registration-field" data-registration-field>
+            <label for="{{ form.password2.id_for_label }}">{{ form.password2.label }} <span class="required-mark" aria-hidden="true">*</span></label>
+            <span class="password-input-wrap">
+              {{ form.password2 }}
+              <button class="password-visibility-toggle" type="button" data-password-toggle aria-controls="{{ form.password2.id_for_label }}" aria-label="Show password" aria-pressed="false" title="Show password">
+                <svg data-password-icon width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" focusable="false"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"></path><circle data-password-pupil cx="12" cy="12" r="3"></circle><path data-password-slash d="m3 3 18 18" hidden></path></svg>
+              </button>
+            </span>
+            <div data-password-server-errors="password2">{{ form.password2.errors }}</div>
+            <span class="password-feedback" id="password2-feedback" data-password2-feedback aria-live="polite"></span>
+          </div>
+        </div>
+      </fieldset>
+
+      {% if form.captcha %}
+      <div class="registration-field">
+        {{ form.captcha.label_tag }}{{ form.captcha }}{{ form.captcha.errors }}
       </div>
       {% endif %}
-      {% endfor %}
+
       <button class="button button-primary button-block" type="submit">Create company account</button>
     </form>
     <div class="auth-panel-footer">
       <p class="form-footnote">Already registered? <a href="{% url 'accounts:login' %}">Sign in to Fieldwork</a></p>
+      <p class="form-footnote">Registering as a student intern? <a href="{% url 'accounts:register' %}">Create an intern account</a></p>
     </div>
   </div>
 </section>
+{% endblock %}
+{% block scripts %}
+<script>
+  (() => {
+    const container = document.querySelector("[data-psgc-cascade]");
+    if (!container) return;
+
+    const provinceSelect = container.querySelector("[data-psgc-province]");
+    const citySelect = container.querySelector("[data-psgc-city]");
+    const barangaySelect = container.querySelector("[data-psgc-barangay]");
+    const statusBox = document.getElementById("address-cascade-status");
+    const statusSpinner = statusBox?.querySelector(".cascade-spinner");
+    const statusText = statusBox?.querySelector(".cascade-status-text");
+    const citiesUrl = container.dataset.citiesUrl;
+    const barangaysUrl = container.dataset.barangaysUrl;
+
+    if (!provinceSelect || !citySelect || !barangaySelect) return;
+
+    let cityController = null;
+    let barangayController = null;
+
+    const setStatus = (message, { loading = false, tone = "info" } = {}) => {
+      if (!statusBox || !statusText) return;
+      if (!message) {
+        statusBox.hidden = true;
+        statusBox.dataset.tone = "";
+        if (statusSpinner) statusSpinner.hidden = true;
+        statusText.textContent = "";
+        return;
+      }
+      statusBox.hidden = false;
+      statusBox.dataset.tone = tone;
+      if (statusSpinner) statusSpinner.hidden = !loading;
+      statusText.textContent = message;
+    };
+
+    const resetSelect = (select, placeholder, disabled = true) => {
+      const placeholderOption = document.createElement("option");
+      placeholderOption.value = "";
+      placeholderOption.textContent = placeholder;
+      select.replaceChildren(placeholderOption);
+      select.value = "";
+      select.disabled = disabled;
+      select.removeAttribute("aria-busy");
+    };
+
+    const populateSelect = (select, placeholder, items, selectedValue = "") => {
+      const fragment = document.createDocumentFragment();
+      const defaultOption = document.createElement("option");
+      defaultOption.value = "";
+      defaultOption.textContent = placeholder;
+      fragment.append(defaultOption);
+      items.forEach((item) => {
+        const option = document.createElement("option");
+        option.value = item.code;
+        option.textContent = item.name;
+        if (selectedValue && item.code === selectedValue) {
+          option.selected = true;
+        }
+        fragment.append(option);
+      });
+      select.replaceChildren(fragment);
+      select.disabled = items.length === 0;
+      select.removeAttribute("aria-busy");
+    };
+
+    const loadCities = async (provinceCode, preselectCity = "", preselectBarangay = "") => {
+      cityController?.abort();
+      barangayController?.abort();
+      resetSelect(citySelect, "Select City / Municipality", true);
+      resetSelect(barangaySelect, "Select Barangay", true);
+
+      if (!provinceCode) {
+        setStatus("");
+        return;
+      }
+
+      cityController = new AbortController();
+      citySelect.setAttribute("aria-busy", "true");
+      setStatus("Loading cities and municipalities…", { loading: true });
+
+      try {
+        const url = new URL(citiesUrl, window.location.origin);
+        url.searchParams.set("province", provinceCode);
+        const response = await fetch(url.toString(), {
+          headers: { Accept: "application/json" },
+          signal: cityController.signal,
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          throw new Error(data.error || "Unable to load cities and municipalities.");
+        }
+        const cities = Array.isArray(data.cities) ? data.cities : [];
+        if (!cities.length) {
+          resetSelect(citySelect, "No cities or municipalities available", true);
+          setStatus("No cities or municipalities were found for the selected province.", { tone: "error" });
+          return;
+        }
+        populateSelect(citySelect, "Select City / Municipality", cities, preselectCity);
+        setStatus("");
+        if (preselectCity && citySelect.value === preselectCity) {
+          await loadBarangays(preselectCity, preselectBarangay);
+        }
+      } catch (error) {
+        if (error?.name === "AbortError") return;
+        citySelect.removeAttribute("aria-busy");
+        resetSelect(citySelect, "Select City / Municipality", true);
+        setStatus(
+          error instanceof Error ? error.message : "Could not load cities and municipalities.",
+          { tone: "error" },
+        );
+      }
+    };
+
+    const loadBarangays = async (cityCode, preselectBarangay = "") => {
+      barangayController?.abort();
+      resetSelect(barangaySelect, "Select Barangay", true);
+
+      if (!cityCode) {
+        setStatus("");
+        return;
+      }
+
+      barangayController = new AbortController();
+      barangaySelect.setAttribute("aria-busy", "true");
+      setStatus("Loading barangays…", { loading: true });
+
+      try {
+        const url = new URL(barangaysUrl, window.location.origin);
+        url.searchParams.set("city", cityCode);
+        const response = await fetch(url.toString(), {
+          headers: { Accept: "application/json" },
+          signal: barangayController.signal,
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          throw new Error(data.error || "Unable to load barangays.");
+        }
+        const barangays = Array.isArray(data.barangays) ? data.barangays : [];
+        if (!barangays.length) {
+          resetSelect(barangaySelect, "No barangays available", true);
+          setStatus("No barangays were found for the selected city or municipality.", { tone: "error" });
+          return;
+        }
+        populateSelect(barangaySelect, "Select Barangay", barangays, preselectBarangay);
+        setStatus("");
+      } catch (error) {
+        if (error?.name === "AbortError") return;
+        barangaySelect.removeAttribute("aria-busy");
+        resetSelect(barangaySelect, "Select Barangay", true);
+        setStatus(
+          error instanceof Error ? error.message : "Could not load barangays.",
+          { tone: "error" },
+        );
+      }
+    };
+
+    provinceSelect.addEventListener("change", () => {
+      loadCities(provinceSelect.value);
+    });
+
+    citySelect.addEventListener("change", () => {
+      loadBarangays(citySelect.value);
+    });
+
+    window.addEventListener("pageshow", () => {
+      if (!provinceSelect.value) {
+        resetSelect(citySelect, "Select City / Municipality", true);
+        resetSelect(barangaySelect, "Select Barangay", true);
+      } else if (citySelect.options.length <= 1) {
+        loadCities(provinceSelect.value, citySelect.value, barangaySelect.value);
+      } else if (!citySelect.value) {
+        resetSelect(barangaySelect, "Select Barangay", true);
+      } else if (barangaySelect.options.length <= 1) {
+        loadBarangays(citySelect.value, barangaySelect.value);
+      }
+    });
+  })();
+</script>
 {% endblock %}

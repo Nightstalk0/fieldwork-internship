@@ -1,10 +1,19 @@
 from django import forms
 from django.conf import settings
 from django.contrib.auth.forms import AuthenticationForm, SetPasswordForm, UserCreationForm
+from django.core.exceptions import ValidationError
 from django.core.validators import RegexValidator
 
 from portal.models import CompanyProfile, InternProfile
 
+from .locations import (
+    get_barangays_for_city,
+    get_cities_for_province,
+    get_city,
+    get_province_name,
+    get_provinces,
+    validate_location_hierarchy,
+)
 from .models import User
 from .validators import normalize_philippine_phone_number, validate_person_name
 
@@ -228,6 +237,43 @@ class RegistrationForm(UserCreationForm):
 
 
 class CompanyRegistrationForm(RegistrationForm):
+    province = forms.ChoiceField(
+        label="Province",
+        choices=(),
+        error_messages={
+            "required": "Select a province.",
+            "invalid_choice": "Select a valid Philippine province.",
+        },
+        widget=forms.Select(attrs={
+            "data-psgc-province": "",
+            "aria-describedby": "address-cascade-status",
+        }),
+    )
+    city_municipality = forms.ChoiceField(
+        label="City / Municipality",
+        choices=(),
+        error_messages={
+            "required": "Select a city or municipality.",
+            "invalid_choice": "Select a valid city or municipality belonging to the selected province.",
+        },
+        widget=forms.Select(attrs={
+            "data-psgc-city": "",
+            "aria-describedby": "address-cascade-status",
+        }),
+    )
+    barangay = forms.ChoiceField(
+        label="Barangay",
+        choices=(),
+        error_messages={
+            "required": "Select a barangay.",
+            "invalid_choice": "Select a valid barangay belonging to the selected city or municipality.",
+        },
+        widget=forms.Select(attrs={
+            "data-psgc-barangay": "",
+            "aria-describedby": "address-cascade-status",
+        }),
+    )
+
     def __init__(self, *args, **kwargs):
         bound_data = args[0] if args else kwargs.get("data")
         if bound_data is not None:
@@ -253,6 +299,81 @@ class CompanyRegistrationForm(RegistrationForm):
             "placement_type",
         ):
             self.fields.pop(field_name)
+
+        self.fields["province"].choices = [("", "Select Province"), *get_provinces()]
+        selected_province = (
+            (self.data.get("province") if self.is_bound else self.initial.get("province")) or ""
+        ).strip()
+        selected_city = (
+            (self.data.get("city_municipality") if self.is_bound else self.initial.get("city_municipality")) or ""
+        ).strip()
+
+        if selected_province and get_province_name(selected_province) is not None:
+            self.fields["city_municipality"].choices = [
+                ("", "Select City / Municipality"),
+                *get_cities_for_province(selected_province),
+            ]
+            self.fields["city_municipality"].widget.attrs.pop("disabled", None)
+        else:
+            self.fields["city_municipality"].choices = [("", "Select City / Municipality")]
+            self.fields["city_municipality"].widget.attrs["disabled"] = True
+
+        city_entry = get_city(selected_city) if selected_city else None
+        if (
+            selected_province
+            and city_entry is not None
+            and city_entry[0] == selected_province
+        ):
+            self.fields["barangay"].choices = [
+                ("", "Select Barangay"),
+                *get_barangays_for_city(selected_city),
+            ]
+            self.fields["barangay"].widget.attrs.pop("disabled", None)
+        else:
+            self.fields["barangay"].choices = [("", "Select Barangay")]
+            self.fields["barangay"].widget.attrs["disabled"] = True
+
+        self.order_fields((
+            "username",
+            "company_name",
+            "industry_type",
+            "province",
+            "city_municipality",
+            "barangay",
+            "company_address",
+            "postal_code",
+            "contact_person_name",
+            "contact_person_position",
+            "official_email",
+            "contact_number",
+            "company_website",
+            "moa_reference_number",
+            "password1",
+            "password2",
+            "role",
+            *(("captcha",) if "captcha" in self.fields else ()),
+        ))
+
+    def clean(self):
+        cleaned_data = super().clean()
+        province_code = (cleaned_data.get("province") or "").strip()
+        city_code = (cleaned_data.get("city_municipality") or "").strip()
+        barangay_code = (cleaned_data.get("barangay") or "").strip()
+        if province_code and city_code and barangay_code:
+            try:
+                resolved = validate_location_hierarchy(province_code, city_code, barangay_code)
+            except ValidationError as exc:
+                for field_name, error_messages in exc.message_dict.items():
+                    for message in error_messages:
+                        self.add_error(field_name, message)
+            else:
+                cleaned_data["province_code"] = resolved["province_code"]
+                cleaned_data["city_municipality_code"] = resolved["city_municipality_code"]
+                cleaned_data["barangay_code"] = resolved["barangay_code"]
+                cleaned_data["province"] = resolved["province_name"]
+                cleaned_data["city_municipality"] = resolved["city_municipality_name"]
+                cleaned_data["barangay"] = resolved["barangay_name"]
+        return cleaned_data
 
     def clean_role(self):
         return User.Role.COMPANY

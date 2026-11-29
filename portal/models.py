@@ -278,6 +278,9 @@ class CompanyProfile(models.Model):
     barangay = models.CharField(max_length=100, default="")
     city_municipality = models.CharField(max_length=120, default="")
     province = models.CharField(max_length=120, default="")
+    province_code = models.CharField(max_length=16, blank=True, default="")
+    city_municipality_code = models.CharField(max_length=16, blank=True, default="")
+    barangay_code = models.CharField(max_length=16, blank=True, default="")
     postal_code = models.CharField(
         max_length=4,
         blank=True,

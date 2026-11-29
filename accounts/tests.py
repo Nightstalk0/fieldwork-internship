@@ -11,7 +11,7 @@ from django.test import RequestFactory, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
-from portal.models import INSTITUTION_NAME
+from portal.models import CompanyProfile, INSTITUTION_NAME
 
 from .middleware import RoleBasedRouteGuardMiddleware
 from .models import PasswordResetCode, User
@@ -201,9 +201,9 @@ class AccountFlowTests(TestCase):
                 "role": User.Role.INTERN,
                 "company_name": "Dedicated Company",
                 "company_address": "12 Green Road",
-                "barangay": "San Isidro",
-                "city_municipality": "Makati",
-                "province": "Metro Manila",
+                "barangay": "137602024",
+                "city_municipality": "137602000",
+                "province": "130000000",
                 "industry_type": "it",
                 "contact_person_name": "Jamie Smith",
                 "contact_person_position": "HR Manager",
@@ -218,6 +218,12 @@ class AccountFlowTests(TestCase):
         user = User.objects.get(username="dedicated-company")
         self.assertEqual(user.role, User.Role.COMPANY)
         self.assertEqual(user.company_profile.company_name, "Dedicated Company")
+        self.assertEqual(user.company_profile.province, "Metro Manila")
+        self.assertEqual(user.company_profile.city_municipality, "City of Makati")
+        self.assertEqual(user.company_profile.barangay, "San Isidro")
+        self.assertEqual(user.company_profile.province_code, "130000000")
+        self.assertEqual(user.company_profile.city_municipality_code, "137602000")
+        self.assertEqual(user.company_profile.barangay_code, "137602024")
 
     def test_intern_registration_is_separate_from_company_registration(self):
         response = self.client.get(reverse("accounts:register"))
@@ -418,8 +424,7 @@ class AccountFlowTests(TestCase):
                 "role": User.Role.COMPANY,
                 "company_name": "Example Company",
                 "company_address": "12 Green Road",
-                "barangay": "San Isidro",
-                "province": "Metro Manila",
+                "province": "130000000",
                 "industry_type": "it",
                 "contact_person_name": "Jamie Smith",
                 "contact_person_position": "HR Manager",
@@ -432,6 +437,7 @@ class AccountFlowTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertIn("city_municipality", response.context["form"].errors)
+        self.assertIn("barangay", response.context["form"].errors)
         self.assertFalse(User.objects.filter(username="incomplete-company").exists())
 
     def test_admin_can_view_registered_accounts_without_password_data(self):
@@ -473,9 +479,9 @@ class AccountFlowTests(TestCase):
                 "role": User.Role.COMPANY,
                 "company_name": "North Studio",
                 "company_address": "12 Green Road, Springfield",
-                "barangay": "San Isidro",
-                "city_municipality": "Makati",
-                "province": "Metro Manila",
+                "barangay": "137602024",
+                "city_municipality": "137602000",
+                "province": "130000000",
                 "postal_code": "1200",
                 "industry_type": "it",
                 "contact_person_name": "Jamie Smith",
@@ -499,8 +505,11 @@ class AccountFlowTests(TestCase):
         self.assertEqual(user.company_profile.company_name, "North Studio")
         self.assertEqual(user.company_profile.company_address, "12 Green Road, Springfield")
         self.assertEqual(user.company_profile.barangay, "San Isidro")
-        self.assertEqual(user.company_profile.city_municipality, "Makati")
+        self.assertEqual(user.company_profile.city_municipality, "City of Makati")
         self.assertEqual(user.company_profile.province, "Metro Manila")
+        self.assertEqual(user.company_profile.province_code, "130000000")
+        self.assertEqual(user.company_profile.city_municipality_code, "137602000")
+        self.assertEqual(user.company_profile.barangay_code, "137602024")
         self.assertEqual(user.company_profile.postal_code, "1200")
         self.assertEqual(user.company_profile.industry_type, "it")
         self.assertEqual(user.company_profile.contact_person_name, "Jamie Smith")

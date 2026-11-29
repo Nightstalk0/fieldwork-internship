@@ -1,0 +1,220 @@
+{% extends "base.html" %}
+{% block title %}{{ worksite.name }} | Worksite Management | Fieldwork{% endblock %}
+{% block head %}<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">{% endblock %}
+{% block content %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="{% url 'portal:coordinator_dashboard' %}">Overview</a>
+  <span aria-hidden="true">/</span>
+  <a href="{% url 'portal:admin_approvals' %}">Approval Center</a>
+  <span aria-hidden="true">/</span>
+  <a href="{% url 'portal:worksite_management' %}">Worksite Management</a>
+  <span aria-hidden="true">/</span>
+  <span aria-current="page">{{ worksite.name }}</span>
+</nav>
+
+<div class="page-heading">
+  <div>
+    <p class="eyebrow">WORKSITE DETAILS</p>
+    <h1>{{ worksite.name }}</h1>
+    <p class="muted">{{ worksite.display_company }}</p>
+  </div>
+  <div class="heading-actions">
+    <a class="button button-secondary" href="{% url 'portal:worksite_management' %}">Back to Worksite Management</a>
+    <a class="button button-secondary" href="{% url 'portal:admin_approvals' %}">Approval Center</a>
+  </div>
+</div>
+
+<section class="panel">
+  <div class="section-heading">
+    <h2>Location &amp; Geofence Information</h2>
+    {% if worksite.approval_status == 'pending' %}
+      <span class="status status-risk">Pending Review</span>
+    {% elif worksite.approval_status == 'rejected' %}
+      <span class="status status-risk">Rejected</span>
+    {% elif worksite.approval_status == 'resubmission_requested' %}
+      <span class="status">Correction Requested</span>
+    {% elif worksite.is_active %}
+      <span class="status status-good">Approved · Active</span>
+    {% else %}
+      <span class="status status-neutral">Approved · Inactive</span>
+    {% endif %}
+  </div>
+
+  <div class="worksite-card-grid">
+    <div>
+      <dl class="worksite-detail-list">
+        <dt>Intern</dt>
+        <dd>
+          {% if worksite.intern_id %}
+            {{ worksite.intern.user.get_full_name|default:worksite.intern.user.username }}
+            {% if worksite.intern.student_id %} ({{ worksite.intern.student_id }}){% endif %}
+            · {{ worksite.intern.get_placement_type_display }}
+          {% else %}
+            Company-owned worksite
+          {% endif %}
+        </dd>
+        <dt>Company / Worksite</dt>
+        <dd>{{ worksite.display_company }} — {{ worksite.name }}</dd>
+        <dt>Complete Address</dt>
+        <dd>{{ worksite.address }}</dd>
+        <dt>Latitude &amp; Longitude</dt>
+        <dd>{{ worksite.latitude }}, {{ worksite.longitude }}</dd>
+        <dt>Geofence Radius</dt>
+        <dd>{{ worksite.radius_meters|default:100 }} meters</dd>
+        <dt>GPS Accuracy</dt>
+        <dd>{% if worksite.reported_accuracy_meters %}±{{ worksite.reported_accuracy_meters }} meters{% else %}Not reported{% endif %}</dd>
+        <dt>Submission Date</dt>
+        <dd>{{ worksite.created_at|date:"M j, Y H:i" }}{% if worksite.created_by %} by {{ worksite.created_by.get_full_name|default:worksite.created_by.username }}{% endif %}</dd>
+        <dt>Approval Status</dt>
+        <dd>{{ worksite.get_approval_status_display }}{% if worksite.approval_status == 'approved' %} ({% if worksite.is_active %}Active for attendance{% else %}Inactive{% endif %}){% endif %}</dd>
+        <dt>Reviewed By</dt>
+        <dd>{% if worksite.reviewed_by %}{{ worksite.reviewed_by.get_full_name|default:worksite.reviewed_by.username }} on {{ worksite.reviewed_at|date:"M j, Y H:i" }}{% else %}Not reviewed yet{% endif %}</dd>
+        <dt>Admin Review Notes</dt>
+        <dd>{{ worksite.rejection_reason|default:"No review notes recorded." }}</dd>
+      </dl>
+    </div>
+    <div>
+      <div class="worksite-map admin-worksite-map worksite-detail-map" data-latitude="{{ worksite.latitude }}" data-longitude="{{ worksite.longitude }}" data-radius="{{ worksite.radius_meters|default:100 }}" aria-label="Map marker for {{ worksite.name }}"></div>
+    </div>
+  </div>
+
+  {% if worksite.approval_status == 'pending' %}
+  <div class="approval-actions-grid" style="margin-top: 1.25rem;">
+    <form method="post" class="stack-form">
+      {% csrf_token %}
+      <input type="hidden" name="request_id" value="{{ worksite.pk }}">
+      {% if replacement_options %}
+      <label>Replace an existing Company site (optional)
+        <select name="replace_worksite_id">
+          <option value="">Keep existing sites; add this one</option>
+          {% for existing_site in replacement_options %}
+          <option value="{{ existing_site.pk }}">{{ existing_site.name }} · {{ existing_site.address }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      {% endif %}
+      <label for="detail-radius-{{ worksite.pk }}">Approved geofence radius (m)</label>
+      <input id="detail-radius-{{ worksite.pk }}" name="radius_meters" type="number" min="10" max="5000" step="1" value="{{ worksite.radius_meters|default:100 }}" required>
+      <button class="button button-primary" type="submit" name="action" value="approve_worksite">Approve worksite</button>
+    </form>
+    <form method="post" class="stack-form">
+      {% csrf_token %}
+      <input type="hidden" name="request_id" value="{{ worksite.pk }}">
+      <label for="detail-review-reason">Rejection or correction reason</label>
+      <textarea id="detail-review-reason" name="review_reason" rows="3" maxlength="1000" required placeholder="Provide a clear reason or correction instructions"></textarea>
+      <div class="capture-actions">
+        <button class="button button-secondary" type="submit" name="action" value="reject_worksite">Reject worksite</button>
+        <button class="button button-secondary" type="submit" name="action" value="request_worksite_corrections">Request correction</button>
+      </div>
+    </form>
+  </div>
+  {% elif worksite.approval_status == 'approved' and worksite.is_active %}
+  <div class="approval-actions-grid" style="margin-top: 1.25rem;">
+    <form method="post" class="stack-form">
+      {% csrf_token %}
+      <input type="hidden" name="request_id" value="{{ worksite.pk }}">
+      <label for="detail-correction-reason">Request correction from intern / submitter</label>
+      <textarea id="detail-correction-reason" name="review_reason" rows="2" maxlength="1000" required placeholder="Explain what needs to be corrected or updated"></textarea>
+      <button class="button button-secondary" type="submit" name="action" value="request_worksite_corrections">Request correction</button>
+    </form>
+    <form method="post" class="stack-form">
+      {% csrf_token %}
+      <input type="hidden" name="worksite_id" value="{{ worksite.pk }}">
+      <label>Deactivate location</label>
+      <p class="muted">Deactivating stops this site from validating attendance without deleting history.</p>
+      <button class="button button-secondary" type="submit" name="action" value="deactivate">Deactivate worksite</button>
+    </form>
+  </div>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <div class="section-heading">
+    <h2>Worksite Submission History</h2>
+    <span class="muted">Previous locations for this {% if worksite.intern_id %}intern{% else %}company{% endif %}</span>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Worksite</th>
+          <th>Address</th>
+          <th>Coordinates &amp; radius</th>
+          <th>Status</th>
+          <th>Submitted</th>
+          <th>Review notes</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for prior in related_history %}
+        <tr>
+          <td><a href="{% url 'portal:worksite_detail' prior.pk %}">{{ prior.name }}</a></td>
+          <td>{{ prior.address }}</td>
+          <td>{{ prior.latitude }}, {{ prior.longitude }}<br><small class="muted">{{ prior.radius_meters }} m</small></td>
+          <td>{{ prior.get_approval_status_display }}{% if prior.approval_status == 'approved' %} ({% if prior.is_active %}Active{% else %}Inactive{% endif %}){% endif %}</td>
+          <td>{{ prior.created_at|date:"M j, Y H:i" }}</td>
+          <td>{{ prior.rejection_reason|default:"—" }}</td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="6" class="muted">No other worksite submissions on file.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+{% if audit_history %}
+<section class="panel">
+  <div class="section-heading">
+    <h2>Audit Activity</h2>
+    <span class="muted">Recent actions on this worksite</span>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>Time</th><th>Actor</th><th>Action</th><th>Details</th></tr>
+      </thead>
+      <tbody>
+        {% for entry in audit_history %}
+        <tr>
+          <td>{{ entry.created_at|date:"M j, Y H:i" }}</td>
+          <td>{% if entry.actor %}{{ entry.actor.get_full_name|default:entry.actor.username }}{% else %}System{% endif %}</td>
+          <td>{{ entry.action }}</td>
+          <td>{{ entry.details|default:"—" }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+{% endblock %}
+{% block scripts %}
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script>
+  document.querySelectorAll(".admin-worksite-map").forEach((container) => {
+    const latitude = Number(container.dataset.latitude);
+    const longitude = Number(container.dataset.longitude);
+    const radius = Number(container.dataset.radius) || 100;
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+      container.textContent = "The submitted map coordinates are invalid.";
+      return;
+    }
+    const position = [latitude, longitude];
+    const map = L.map(container).setView(position, 16);
+    L.tileLayer("https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png", {
+      maxZoom: 19,
+      subdomains: ["a", "b", "c"],
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors | HOT map style by <a href="https://www.openstreetmap.fr/">OpenStreetMap France</a>',
+    }).addTo(map);
+    L.marker(position).addTo(map);
+    L.circle(position, {
+      radius,
+      color: "#4A1D1F",
+      fillColor: "#4A1D1F",
+      fillOpacity: 0.2,
+      weight: 1,
+    }).addTo(map);
+  });
+</script>
+{% endblock %}

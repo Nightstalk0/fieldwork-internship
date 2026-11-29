@@ -5,12 +5,34 @@ def portal_context(request):
             "pending_daily_report_count": 0,
             "is_admin": False,
         }
-    from .models import AttendanceLog, DailyReport, pending_attendance_approval_count
+    from .models import (
+        AttendanceLog,
+        CompanyProfile,
+        DailyReport,
+        FaceEnrollmentSubmission,
+        FaceReenrollmentRequest,
+        WorksiteLocation,
+        pending_attendance_approval_count,
+    )
+    from django.db.models import Q
 
     if request.user.is_admin and request.user.role != "company":
+        pending_dtr = pending_attendance_approval_count(AttendanceLog.objects.all())
+        pending_reports = DailyReport.objects.filter(status=DailyReport.Status.SUBMITTED).count()
+        pending_worksites = WorksiteLocation.objects.filter(
+            Q(intern__isnull=False) | Q(company__isnull=False),
+            approval_status=WorksiteLocation.ApprovalStatus.PENDING,
+        ).count()
+        pending_face = (
+            FaceEnrollmentSubmission.objects.filter(status=FaceEnrollmentSubmission.Status.PENDING).count()
+            + FaceReenrollmentRequest.objects.filter(status=FaceReenrollmentRequest.Status.PENDING).count()
+        )
+        pending_companies = CompanyProfile.objects.filter(verified=False).count()
         return {
-            "pending_dtr_count": pending_attendance_approval_count(AttendanceLog.objects.all()),
-            "pending_daily_report_count": DailyReport.objects.filter(status=DailyReport.Status.SUBMITTED).count(),
+            "pending_dtr_count": pending_dtr,
+            "pending_daily_report_count": pending_reports,
+            "pending_worksite_count": pending_worksites,
+            "pending_approval_count": pending_worksites + pending_face + pending_dtr + pending_reports + pending_companies,
             "is_admin": True,
         }
     if request.user.role == "company":

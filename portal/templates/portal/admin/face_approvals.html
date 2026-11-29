@@ -1,0 +1,141 @@
+{% extends "base.html" %}
+{% block title %}Face Enrollment Approvals | Approval Center | Fieldwork{% endblock %}
+{% block content %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="{% url 'portal:coordinator_dashboard' %}">Overview</a>
+  <span aria-hidden="true">/</span>
+  <a href="{% url 'portal:admin_approvals' %}">Approval Center</a>
+  <span aria-hidden="true">/</span>
+  <span aria-current="page">Face Enrollment Approvals</span>
+</nav>
+
+<div class="page-heading">
+  <div>
+    <p class="eyebrow">APPROVAL CENTER</p>
+    <h1>Face Enrollment Approvals</h1>
+    <p class="muted">Review intern face enrollment submissions and re-registration requests. Pending face enrollments are not used for attendance.</p>
+  </div>
+  <div class="heading-actions">
+    <a class="button button-secondary" href="{% url 'portal:coordinator_face_enrollment' %}">Assisted face enrollment</a>
+    <a class="button button-secondary" href="{% url 'portal:admin_approvals' %}">Back to Approval Center</a>
+  </div>
+</div>
+
+<section class="panel">
+  <div class="section-heading"><h2>Pending face enrollment submissions</h2><span class="muted">{{ face_submissions|length }} pending</span></div>
+  {% for item in face_submissions %}
+  <article class="weekly-report-entry approval-card">
+    <div class="approval-card-header">
+      <h3>{{ item.intern.user.get_full_name|default:item.intern.user.username }}{% if item.intern.student_id %} · {{ item.intern.student_id }}{% endif %}</h3>
+      <span class="muted">Submitted {{ item.submitted_at|date:"M j, Y H:i" }}</span>
+    </div>
+    <div class="approval-actions-grid">
+      <form method="post">{% csrf_token %}<input type="hidden" name="request_id" value="{{ item.pk }}"><button class="button button-primary" type="submit" name="action" value="approve_face_submission">Approve enrollment</button></form>
+      <form method="post" class="stack-form">{% csrf_token %}<input type="hidden" name="request_id" value="{{ item.pk }}">
+        <label for="face-reject-reason-{{ item.pk }}">Reason for rejection</label>
+        <textarea id="face-reject-reason-{{ item.pk }}" name="review_reason" rows="2" maxlength="1000" required></textarea>
+        <button class="button button-small button-secondary" type="submit" name="action" value="reject_face_submission">Reject</button>
+      </form>
+      <form method="post" class="stack-form">{% csrf_token %}<input type="hidden" name="request_id" value="{{ item.pk }}">
+        <label for="face-retake-reason-{{ item.pk }}">Retake instructions</label>
+        <textarea id="face-retake-reason-{{ item.pk }}" name="review_reason" rows="2" maxlength="1000" required></textarea>
+        <button class="button button-small button-secondary" type="submit" name="action" value="request_face_submission_retake">Request retake</button>
+      </form>
+    </div>
+  </article>
+  {% empty %}<p class="muted">No face enrollment submissions are waiting for review.</p>{% endfor %}
+</section>
+
+<section class="panel">
+  <div class="section-heading"><h2>Face re-registration requests</h2><span class="muted">{{ face_requests|length }} pending</span></div>
+  {% for item in face_requests %}
+  <article class="weekly-report-entry approval-card">
+    <div class="approval-card-header">
+      <h3>{{ item.intern.user.get_full_name|default:item.intern.user.username }}{% if item.intern.student_id %} · {{ item.intern.student_id }}{% endif %}</h3>
+      <span class="muted">Requested {{ item.created_at|date:"M j, Y H:i" }}</span>
+    </div>
+    <p>{{ item.reason }}</p>
+    <div class="approval-actions-grid">
+      <form method="post">{% csrf_token %}<input type="hidden" name="request_id" value="{{ item.pk }}"><button class="button button-primary" type="submit" name="action" value="approve_face_reset">Approve Reset</button></form>
+      <form method="post" class="stack-form">{% csrf_token %}<input type="hidden" name="request_id" value="{{ item.pk }}">
+        <label for="face-request-reason-{{ item.pk }}">Reason for rejection</label>
+        <textarea id="face-request-reason-{{ item.pk }}" name="review_reason" rows="2" maxlength="1000" required></textarea>
+        <button class="button button-secondary" type="submit" name="action" value="reject_face_reset">Reject</button>
+      </form>
+    </div>
+  </article>
+  {% empty %}<p class="muted">No face re-registration requests are waiting for approval.</p>{% endfor %}
+</section>
+
+<section class="panel">
+  <div class="section-heading"><h2>Current face enrollments</h2><span class="muted">{{ face_enrollment_records|length }} enrolled</span></div>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Intern</th><th>Student ID</th><th>Last updated</th><th>Admin action</th></tr></thead>
+      <tbody>
+        {% for enrollment in face_enrollment_records %}
+        <tr>
+          <td>{{ enrollment.intern.user.get_full_name|default:enrollment.intern.user.username }}</td>
+          <td>{{ enrollment.intern.student_id|default:"—" }}</td>
+          <td>{{ enrollment.updated_at|date:"M j, Y H:i" }}</td>
+          <td>
+            {% if enrollment.has_pending_submission %}
+            <span class="muted">Pending submission is awaiting review</span>
+            {% else %}
+            <form method="post" class="stack-form">{% csrf_token %}
+              <input type="hidden" name="intern_id" value="{{ enrollment.intern_id }}">
+              <label for="face-current-retake-{{ enrollment.pk }}">Retake instructions</label>
+              <textarea id="face-current-retake-{{ enrollment.pk }}" name="review_reason" rows="2" maxlength="1000" required></textarea>
+              <button class="button button-small button-secondary" type="submit" name="action" value="request_face_retake">Request retake</button>
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+        {% empty %}<tr><td colspan="4" class="muted">No current face enrollments are on file.</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel">
+  <div class="section-heading"><h2>Face re-registration request history</h2><span class="muted">Most recent requests and decisions</span></div>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Intern</th><th>Student ID</th><th>Request / status</th><th>Submitted</th><th>Reviewed by</th><th>Admin feedback</th></tr></thead>
+      <tbody>
+        {% for item in face_request_history %}
+        <tr>
+          <td>{{ item.intern.user.get_full_name|default:item.intern.user.username }}</td>
+          <td>{{ item.intern.student_id|default:"—" }}</td>
+          <td>{{ item.reason }}<br><span class="muted">{{ item.get_status_display }}</span></td>
+          <td>{{ item.created_at|date:"M j, Y H:i" }}</td>
+          <td>{% if item.reviewed_by %}{{ item.reviewed_by.get_full_name|default:item.reviewed_by.username }}{% else %}—{% endif %}</td>
+          <td>{{ item.review_reason|default:"—" }}</td>
+        </tr>
+        {% empty %}<tr><td colspan="6" class="muted">No face re-registration requests have been recorded.</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel">
+  <div class="section-heading"><h2>Face submission history</h2><span class="muted">Most recent submissions</span></div>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Intern</th><th>Student ID</th><th>Status</th><th>Submitted</th><th>Reviewed by</th><th>Admin feedback</th></tr></thead>
+      <tbody>
+        {% for item in face_submission_history %}
+        <tr>
+          <td>{{ item.intern.user.get_full_name|default:item.intern.user.username }}</td>
+          <td>{{ item.intern.student_id|default:"—" }}</td>
+          <td>{{ item.get_status_display }}</td>
+          <td>{{ item.submitted_at|date:"M j, Y H:i" }}</td>
+          <td>{% if item.reviewed_by %}{{ item.reviewed_by.get_full_name|default:item.reviewed_by.username }}{% else %}—{% endif %}</td>
+          <td>{{ item.review_reason|default:"—" }}</td>
+        </tr>
+        {% empty %}<tr><td colspan="6" class="muted">No face submissions have been recorded.</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

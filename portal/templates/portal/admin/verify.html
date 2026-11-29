@@ -1,13 +1,23 @@
 {% extends "base.html" %}
 {% block title %}Company verification | Fieldwork{% endblock %}
 {% block content %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="{% url 'portal:coordinator_dashboard' %}">Overview</a>
+  <span aria-hidden="true">/</span>
+  <a href="{% url 'portal:admin_approvals' %}">Approval Center</a>
+  <span aria-hidden="true">/</span>
+  <span aria-current="page">Company Verification</span>
+</nav>
 <div class="page-heading">
   <div>
-    <p class="eyebrow">ADMIN WORKSPACE</p>
+    <p class="eyebrow">APPROVAL CENTER</p>
     <h1>Company verification</h1>
     <p class="muted">{{ unverified_count }} organization{{ unverified_count|pluralize }} awaiting verification.</p>
   </div>
-  <a class="button button-secondary" href="{% url 'portal:coordinator_dashboard' %}">Admin overview</a>
+  <div class="heading-actions">
+    <a class="button button-secondary" href="{% url 'portal:admin_approvals' %}">Back to Approval Center</a>
+    <a class="button button-secondary" href="{% url 'portal:coordinator_dashboard' %}">Admin overview</a>
+  </div>
 </div>
 
 <section class="panel">
