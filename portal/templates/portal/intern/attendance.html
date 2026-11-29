@@ -87,7 +87,7 @@
       {% else %}
       <button class="button button-primary" type="button" disabled>Time in unavailable</button>
       {% endif %}
-    {% elif 'time_in' in pending_face_events %}
+    {% elif 'time_in' in pending_face_events or today_log.clock_in and not today_log.time_in_approved %}
       <span class="status">Time in pending review</span>
     {% elif not today_log.clock_out and 'time_out' not in pending_face_events %}
     {% if location_enrolled %}

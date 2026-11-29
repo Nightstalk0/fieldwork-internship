@@ -256,7 +256,7 @@ class PortalWorkflowTests(TestCase):
         self.assertContains(response, worksite.name)
         self.assertContains(response, worksite.address)
         self.assertContains(response, "Approved · Official attendance geofence")
-        self.assertContains(response, "Official geofence radius: 100 m")
+        self.assertContains(response, "Official attendance geofence radius: 100 m")
         self.assertContains(response, 'class="worksite-map intern-approved-worksite-map"')
         self.assertContains(response, 'data-latitude="14.600000"')
         self.assertContains(response, 'data-longitude="121.000000"')
@@ -1623,6 +1623,39 @@ class PortalWorkflowTests(TestCase):
             'href="/intern/dashboard/" class="nav-link-active" aria-current="page"',
         )
         self.assertContains(response, "Overview</a>")
+
+    def test_role_navigation_keeps_the_mobile_drawer_and_role_links_available(self):
+        self._complete_intern_profile()
+        self.client.force_login(self.intern_user)
+        intern_page = self.client.get(reverse("portal:intern_dashboard"))
+        self.assertContains(intern_page, 'aria-controls="sidebar-content"')
+        self.assertContains(intern_page, 'aria-label="Open navigation menu"')
+        self.assertContains(intern_page, 'id="sidebar-content"')
+        self.assertContains(intern_page, "Attendance</a>")
+        self.assertContains(intern_page, "Daily reports</a>")
+        self.assertContains(intern_page, "Worksite Location</a>")
+        self.assertContains(intern_page, "Profile &amp; face enrollment</a>")
+        self.assertContains(intern_page, "Sign out")
+        self.assertNotContains(intern_page, "Approval Center")
+        self.assertNotContains(intern_page, "User Directory")
+
+        self.client.force_login(self.company_user)
+        company_page = self.client.get(reverse("portal:company_dashboard"))
+        self.assertContains(company_page, "Applicant screening</a>")
+        self.assertContains(company_page, "All applications</a>")
+        self.assertContains(company_page, "Attendance logs</a>")
+        self.assertContains(company_page, "Company profile</a>")
+        self.assertNotContains(company_page, "Approval Center")
+        self.assertNotContains(company_page, "User Directory")
+
+        admin_user = User.objects.create_user(username="drawer-admin", role=User.Role.COORDINATOR)
+        self.client.force_login(admin_user)
+        admin_page = self.client.get(reverse("portal:coordinator_dashboard"))
+        self.assertContains(admin_page, "DTR queue")
+        self.assertContains(admin_page, "Worksite Management")
+        self.assertContains(admin_page, "Approval Center")
+        self.assertContains(admin_page, "User Directory")
+        self.assertNotContains(admin_page, "Applicant screening")
 
     def test_intern_can_update_external_host_details_later(self):
         form = InternProfileForm(
@@ -4184,6 +4217,122 @@ class PortalWorkflowTests(TestCase):
         self.assertTrue(log.time_out_approved)
         self.assertTrue(log.clock_in_within_location)
         self.assertTrue(log.clock_out_within_location)
+
+    def test_active_attendance_session_can_time_out_on_another_device_after_midnight(self):
+        self._complete_intern_profile()
+        self._enroll_attendance_location()
+        yesterday = timezone.localdate() - timedelta(days=1)
+        clock_in = timezone.now() - timedelta(days=1)
+        log = AttendanceLog.objects.create(
+            intern=self.intern,
+            work_date=yesterday,
+            clock_in=clock_in,
+            time_in_approved=True,
+        )
+        self.client.force_login(self.intern_user)
+
+        # A separate authenticated client represents a second browser/device.
+        mobile_client = self.client_class()
+        mobile_client.force_login(self.intern_user)
+        mobile_page = mobile_client.get(reverse("portal:attendance"))
+        self.assertContains(mobile_page, "Time out")
+        self.assertNotContains(mobile_page, 'data-action="clock_in"')
+
+        payload = self._attendance_payload("clock_out", face_image=self._camera_data_url())
+        with patch(
+            "portal.views._attendance_face_check",
+            return_value=(AttendanceLog.FaceCheckStatus.MATCHED, 0.85, b"encrypted frame"),
+        ):
+            preview = mobile_client.post(
+                reverse("portal:attendance_face_preview"),
+                payload,
+            )
+        self.assertEqual(preview.status_code, 200)
+        payload["face_verification_token"] = preview.json()["verification_token"]
+
+        with override_settings(FACE_EMBEDDING_ENCRYPTION_KEY=Fernet.generate_key().decode("ascii")):
+            response = mobile_client.post(
+                reverse("portal:attendance"),
+                payload,
+                HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+            )
+
+        self.assertEqual(response.status_code, 200)
+        log.refresh_from_db()
+        self.assertEqual(log.work_date, yesterday)
+        self.assertIsNotNone(log.clock_out)
+        self.assertEqual(AttendanceLog.objects.filter(intern=self.intern).count(), 1)
+
+    def test_active_attendance_session_blocks_a_second_time_in(self):
+        self._complete_intern_profile()
+        self._enroll_attendance_location()
+        AttendanceLog.objects.create(
+            intern=self.intern,
+            work_date=timezone.localdate() - timedelta(days=1),
+            clock_in=timezone.now() - timedelta(days=1),
+            time_in_approved=True,
+        )
+        self.client.force_login(self.intern_user)
+
+        with patch(
+            "portal.views._attendance_face_check",
+            return_value=(AttendanceLog.FaceCheckStatus.MATCHED, 0.85, b"encrypted frame"),
+        ):
+            response = self.client.post(
+                reverse("portal:attendance"),
+                self._attendance_payload("clock_in"),
+                HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+            )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["code"], "active_session_exists")
+        self.assertEqual(AttendanceLog.objects.filter(intern=self.intern).count(), 1)
+
+    def test_attendance_can_be_completed_on_desktop_after_mobile_time_in(self):
+        user = User.objects.create_user(username="mobile-time-in", role=User.Role.INTERN)
+        intern = InternProfile.objects.get(user=user)
+        intern.placement_type = InternProfile.PlacementType.EXTERNAL
+        intern.external_host = "Verified External Host"
+        intern.save(update_fields=("placement_type", "external_host"))
+        WorksiteLocation.objects.create(
+            intern=intern,
+            name="External Host Site",
+            address="1 Main Road",
+            latitude="14.600000",
+            longitude="121.000000",
+            approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
+            is_active=True,
+        )
+        mobile_client = self.client_class()
+        mobile_client.force_login(user)
+        desktop_client = self.client_class()
+        desktop_client.force_login(user)
+
+        with patch(
+            "portal.views._attendance_face_check",
+            return_value=(AttendanceLog.FaceCheckStatus.MATCHED, 0.85, b"encrypted frame"),
+        ):
+            time_in = mobile_client.post(
+                reverse("portal:attendance"),
+                self._attendance_payload("clock_in"),
+                HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+            )
+        self.assertEqual(time_in.status_code, 200)
+
+        with patch(
+            "portal.views._attendance_face_check",
+            return_value=(AttendanceLog.FaceCheckStatus.MATCHED, 0.85, b"encrypted frame"),
+        ):
+            time_out = desktop_client.post(
+                reverse("portal:attendance"),
+                self._attendance_payload("clock_out"),
+                HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+            )
+        self.assertEqual(time_out.status_code, 200)
+        self.assertEqual(AttendanceLog.objects.filter(intern=intern).count(), 1)
+        log = AttendanceLog.objects.get(intern=intern)
+        self.assertTrue(log.time_in_approved)
+        self.assertTrue(log.time_out_approved)
 
     def test_admin_dtr_queue_filters_paginates_and_hides_secondary_fields(self):
         self._complete_intern_profile()

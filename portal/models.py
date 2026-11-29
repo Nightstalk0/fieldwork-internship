@@ -575,7 +575,14 @@ class AttendanceLog(models.Model):
     objects = AttendanceLogQuerySet.as_manager()
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=("intern", "work_date"), name="uniq_attendance_intern_day")]
+        constraints = [
+            models.UniqueConstraint(fields=("intern", "work_date"), name="uniq_attendance_intern_day"),
+            models.UniqueConstraint(
+                fields=("intern",),
+                condition=Q(clock_in__isnull=False, clock_out__isnull=True),
+                name="uniq_active_attendance_per_intern",
+            ),
+        ]
         ordering = ("-work_date",)
 
     @property

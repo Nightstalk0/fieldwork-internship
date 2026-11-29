@@ -1725,7 +1725,8 @@ def attendance_face_preview(request):
 
     intern = InternProfile.objects.get(user=request.user)
     today = timezone.localdate()
-    log = AttendanceLog.objects.filter(intern=intern, work_date=today).first()
+    active_log = _active_attendance_log(intern)
+    log = active_log or AttendanceLog.objects.filter(intern=intern, work_date=today).first()
     worksites = list(_worksites_for_attendance(intern))
     if not worksites:
         return JsonResponse(
@@ -1740,10 +1741,10 @@ def attendance_face_preview(request):
         longitude,
         accuracy_meters,
     )
-    if action == "clock_out" and (
-        not log or not log.clock_in or not log.time_in_approved
-    ):
+    if action == "clock_out" and (not active_log or not active_log.time_in_approved):
         return JsonResponse({"error": "Time-in must be approved before time-out."}, status=400)
+    if action == "clock_in" and active_log:
+        return JsonResponse({"error": "You already have an active attendance session. Record time out before starting another."}, status=409)
 
     event = AttendanceFaceCapture.Event.TIME_IN if action == "clock_in" else AttendanceFaceCapture.Event.TIME_OUT
     if log and (
@@ -1901,6 +1902,17 @@ def face_enrollment_preview(request):
     })
 
 
+def _active_attendance_log(intern, *, for_update=False):
+    logs = AttendanceLog.objects.filter(
+        intern=intern,
+        clock_in__isnull=False,
+        clock_out__isnull=True,
+    ).order_by("-clock_in", "-pk")
+    if for_update:
+        logs = logs.select_for_update()
+    return logs.first()
+
+
 @role_required(User.Role.INTERN)
 def attendance(request):
     intern = get_object_or_404(InternProfile, user=request.user)
@@ -1937,14 +1949,39 @@ def attendance(request):
             if is_ajax:
                 return attendance_response("Unknown attendance action.", code="invalid_action")
             return HttpResponseBadRequest("Unknown attendance action.")
+        active_log = _active_attendance_log(intern)
+        if action == "clock_in" and active_log:
+            return attendance_response(
+                "You already have an active attendance session. Record time out before starting another.",
+                code="active_session_exists",
+                status_code=409,
+                level="info",
+            )
         if action == "clock_out":
-            existing_log = AttendanceLog.objects.filter(intern=intern, work_date=today).first()
-            if not existing_log or not existing_log.clock_in:
+            if not active_log:
+                completed_today = AttendanceLog.objects.filter(intern=intern, work_date=today).first()
+                if completed_today and completed_today.clock_out:
+                    return attendance_response(
+                        "You have already recorded time out today.",
+                        code="already_recorded",
+                        status_code=409,
+                        level="info",
+                    )
+                if completed_today and completed_today.face_captures.filter(
+                    event=AttendanceFaceCapture.Event.TIME_OUT,
+                    review_status=AttendanceFaceCapture.ReviewStatus.PENDING,
+                ).exists():
+                    return attendance_response(
+                        "This attendance event is already waiting for company/admin review.",
+                        code="already_pending",
+                        status_code=409,
+                        level="info",
+                    )
                 return attendance_response(
                     "Record time in before recording time out.",
                     code="time_in_required",
                 )
-            if not existing_log.time_in_approved:
+            if not active_log.time_in_approved:
                 return attendance_response(
                     "Your time-in must be approved by the company/admin before you can time out.",
                     code="time_in_pending",
@@ -1971,7 +2008,7 @@ def attendance(request):
             )
         location_reason = ""
         event = AttendanceFaceCapture.Event.TIME_IN if action == "clock_in" else AttendanceFaceCapture.Event.TIME_OUT
-        existing_log = AttendanceLog.objects.filter(intern=intern, work_date=today).first()
+        existing_log = active_log or AttendanceLog.objects.filter(intern=intern, work_date=today).first()
         if existing_log and existing_log.face_captures.filter(
             event=event,
             review_status=AttendanceFaceCapture.ReviewStatus.PENDING,
@@ -2034,14 +2071,21 @@ def attendance(request):
         try:
             with transaction.atomic():
                 if action == "clock_out":
-                    log = AttendanceLog.objects.select_for_update().filter(intern=intern, work_date=today).first()
-                    if not log or not log.clock_in:
+                    log = _active_attendance_log(intern, for_update=True)
+                    if not log:
                         messages.error(request, "Record time in before recording time out.")
                         return redirect("portal:attendance")
                     if not log.time_in_approved:
                         messages.error(request, "Your time-in must be approved by the company/admin before you can time out.")
                         return redirect("portal:attendance")
                 else:
+                    if _active_attendance_log(intern, for_update=True):
+                        return attendance_response(
+                            "You already have an active attendance session. Record time out before starting another.",
+                            code="active_session_exists",
+                            status_code=409,
+                            level="info",
+                        )
                     log, _ = AttendanceLog.objects.select_for_update().get_or_create(intern=intern, work_date=today)
                 fields = _location_fields(action)
                 if log.face_captures.filter(
@@ -2170,7 +2214,7 @@ def attendance(request):
             )
         return redirect("portal:attendance")
 
-    today_log = AttendanceLog.objects.filter(intern=intern, work_date=today).first()
+    today_log = _active_attendance_log(intern) or AttendanceLog.objects.filter(intern=intern, work_date=today).first()
     worksite_rows = list(worksite_locations)
     primary_worksite = worksite_rows[0] if worksite_rows else None
     assigned_company_name = ""

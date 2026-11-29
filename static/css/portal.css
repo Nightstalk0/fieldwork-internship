@@ -1131,6 +1131,7 @@ input:focus, select:focus, textarea:focus { outline: .1875rem solid rgba(72, 38,
   .worksite-card-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 48rem) {
+  body.mobile-menu-open { overflow: hidden; }
   .face-enrollment-stage { max-width: 100%; }
   .face-enrollment-controls .button { flex: 1 1 100%; }
   .worksite-setup-steps { grid-template-columns: 1fr; }

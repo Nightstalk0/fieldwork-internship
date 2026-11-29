@@ -1,6 +1,6 @@
 # Fieldwork system audit
 
-Audit date: 2026-11-29
+Audit date: 2026-11-30
 
 ## Architecture found
 
@@ -27,6 +27,10 @@ Legacy OJT-document URLs redirect to current workflows; their historical databas
 - The README described an attendance accuracy blocker and a manual GPS-exception path that no longer match the backend. Attendance documentation now states the fixed 100-meter, accuracy-independent rule and retry behavior.
 - Render previously did not set `CAPTCHA_ENABLED`; CAPTCHA defaulted off despite the production-hardening documentation. The Render manifest now enables the installed CAPTCHA component.
 - Existing navigation has separate review and history destinations for some features (for example, pending application screening vs all applications, DTR approvals vs attendance history, journal review vs journal history). These serve distinct actions and were retained. The Approval Center links to existing review pages; it does not create parallel approval handlers.
+- The mobile sidebar already rendered the role-specific links, but opening it did not lock background scrolling, manage Escape/focus, or close cleanly when returning to desktop width. It now locks page scrolling, has a keyboard focus loop and Escape close, initializes mobile accessibility state, and closes on breakpoint changes. Role-specific rendered link coverage was added for Intern, Company, and Admin. Browser click/viewport testing was unavailable here.
+- Attendance lookup previously searched only the current local date. A shift left open across midnight could not be clocked out and could allow another Time In. Attendance now loads the authenticated Intern's open database record for preview, display, and Time Out on any date; a second Time In is blocked. Migration `0028` adds a conditional unique constraint and checks for duplicate active rows before applying it, without modifying attendance history.
+- The Intern face flow already used OpenCV YuNet/SFace embeddings and cosine similarity with a configured threshold (default 0.65, minimum setting 0.65), plus image-quality gates and secure capture handling. The camera code requests the front camera, waits for ready video, exposes retry/error states, and releases streams. No enrollment corpus was available to calibrate a defensible near-match band, so no borderline threshold or automatic review routing was introduced.
+- Intern placement is currently modeled through `Application` records that require a `Posting`; accepted applications drive worksite association, attendance access, and dashboards. Adding a separate direct-company request table now would create a competing placement workflow. A safe directory-first change needs an additive placement-model transition and a coordinated refactor of those consumers; this phase leaves that workflow intact rather than creating unconnected requests.
 
 ## Security and operational observations
 
@@ -39,4 +43,4 @@ Legacy OJT-document URLs redirect to current workflows; their historical databas
 
 ## Verification limits
 
-`python manage.py check`, `python manage.py makemigrations --check --dry-run`, and `git diff --check` pass. The full documented Django suite ran 174 tests and initially reported two stale UI-text assertions; the corresponding external-placement label and intern geofence label were corrected, and all three directly affected DTR/worksite tests pass. The full suite was not rerun after those copy-only fixes. This environment has no connected Supabase or Render account, so production database policies, deployed environment values, service logs, upload persistence, and deployment health cannot be inspected here. Responsive CSS and template structure are reviewed and tested locally; physical-device GPS and a full set of browser viewport screenshots are not asserted as verified unless actually captured.
+`python manage.py check`, `python manage.py makemigrations --check --dry-run`, and `git diff --check` pass. The final documented Django suite passed all 178 tests. Focused tests cover Intern/Company/Admin navigation rendering, Time In on one authenticated client and Time Out on another in both directions, an overnight session, duplicate active-session prevention, and face-preview lookup. No browser automation package or installed browser was available for the requested viewport and real drawer-click matrix. This environment has no connected Supabase or Render account, so production database policies, deployed environment values, service logs, upload persistence, and deployment health cannot be inspected here. Physical-device GPS and Android/iOS camera compatibility have not been tested.

@@ -99,10 +99,15 @@
 
     function setMenuOpen(isOpen) {
       if (!menuToggle || !sidebar || !sidebarBackdrop) return;
+      const wasOpen = menuToggle.getAttribute("aria-expanded") === "true";
       sidebar.classList.toggle("menu-open", isOpen);
+      document.body.classList.toggle("mobile-menu-open", isOpen);
       menuToggle.setAttribute("aria-expanded", String(isOpen));
       menuToggle.setAttribute("aria-label", isOpen ? "Close navigation menu" : "Open navigation menu");
       sidebarBackdrop.tabIndex = isOpen ? 0 : -1;
+      document.getElementById("sidebar-content")?.setAttribute("aria-hidden", String(!isOpen && window.matchMedia("(max-width: 48rem)").matches));
+      if (isOpen) sidebar.querySelector(".main-nav a")?.focus();
+      else if (wasOpen && window.matchMedia("(max-width: 48rem)").matches) menuToggle.focus();
     }
 
     menuToggle?.addEventListener("click", () => {
@@ -112,6 +117,33 @@
     sidebar?.querySelectorAll(".main-nav a").forEach((link) => {
       link.addEventListener("click", () => setMenuOpen(false));
     });
+    document.addEventListener("keydown", (event) => {
+      if (menuToggle?.getAttribute("aria-expanded") !== "true") return;
+      if (event.key === "Escape") {
+        setMenuOpen(false);
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const focusable = [menuToggle, ...document.getElementById("sidebar-content").querySelectorAll("a[href], button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex='-1'])")]
+        .filter((element) => element.getClientRects().length);
+      if (!focusable.length) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    });
+    const desktopNavigation = window.matchMedia("(min-width: 48.0001rem)");
+    if (desktopNavigation.addEventListener) {
+      desktopNavigation.addEventListener("change", () => setMenuOpen(false));
+    } else {
+      desktopNavigation.addListener(() => setMenuOpen(false));
+    }
+    setMenuOpen(false);
     document.querySelectorAll("[data-password-toggle]").forEach((toggle) => {
       const passwordInput = document.getElementById(toggle.getAttribute("aria-controls"));
       if (!(passwordInput instanceof HTMLInputElement)) return;
