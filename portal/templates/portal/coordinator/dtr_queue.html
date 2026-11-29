@@ -1,79 +1,133 @@
 {% extends "base.html" %}{% block title %}DTR review queue | Fieldwork{% endblock %}
 {% block content %}
-<nav class="breadcrumbs" aria-label="Breadcrumb">
-	<a href="{% url 'portal:coordinator_dashboard' %}">Overview</a>
-	<span aria-hidden="true">/</span>
-	<a href="{% url 'portal:admin_approvals' %}">Approval Center</a>
-	<span aria-hidden="true">/</span>
-	<span aria-current="page">Attendance / DTR Approvals</span>
-</nav>
-<div class="page-heading">
-	<div><p class="eyebrow">APPROVAL CENTER</p><h1>Attendance review</h1><p class="muted">{{ pending_dtr_count }} time event{{ pending_dtr_count|pluralize }} awaiting approval. Review each intern-submitted capture here.</p></div>
-	<div class="heading-actions">
-		<a class="button button-secondary" href="{% url 'portal:coordinator_dtr_summary' %}">Intern DTR summaries</a>
-		<a class="button button-secondary" href="{% url 'portal:admin_approvals' %}">Back to Approval Center</a>
-	</div>
+<div class="admin-dtr-page">
+  <nav class="breadcrumbs" aria-label="Breadcrumb">
+    <a href="{% url 'portal:coordinator_dashboard' %}">Overview</a>
+    <span aria-hidden="true">/</span>
+    <a href="{% url 'portal:admin_approvals' %}">Approval Center</a>
+    <span aria-hidden="true">/</span>
+    <span aria-current="page">Attendance review</span>
+  </nav>
+  <div class="page-heading">
+    <div>
+      <p class="eyebrow">ADMIN WORKSPACE</p>
+      <h1>Attendance review</h1>
+      <p class="muted">{{ pending_dtr_count }} time event{{ pending_dtr_count|pluralize }} need review. Open a record for face and location details.</p>
+    </div>
+    <div class="heading-actions">
+      <a class="button button-secondary" href="{% url 'portal:coordinator_dtr_summary' %}">Intern DTR summaries</a>
+      <a class="button button-secondary" href="{% url 'portal:admin_approvals' %}">Approval Center</a>
+    </div>
+  </div>
+
+  <section class="panel admin-dtr-filters" aria-label="Filter attendance records">
+    <form method="get" class="admin-dtr-filter-form">
+      <div class="filter-field admin-dtr-search">
+        <label for="dtr-search">Search intern</label>
+        <input id="dtr-search" type="search" name="q" value="{{ search }}" placeholder="Name, username, or student ID">
+      </div>
+      <div class="filter-field">
+        <label for="dtr-status">Review status</label>
+        <select id="dtr-status" name="status">
+          <option value="all"{% if selected_status == 'all' %} selected{% endif %}>All records</option>
+          <option value="pending"{% if selected_status == 'pending' %} selected{% endif %}>Needs review</option>
+          <option value="approved"{% if selected_status == 'approved' %} selected{% endif %}>Fully approved</option>
+          <option value="incomplete"{% if selected_status == 'incomplete' %} selected{% endif %}>Incomplete day</option>
+        </select>
+      </div>
+      <div class="filter-field">
+        <label for="dtr-date-from">From date</label>
+        <input id="dtr-date-from" type="date" name="date_from" value="{{ date_from }}">
+      </div>
+      <div class="filter-field">
+        <label for="dtr-date-to">To date</label>
+        <input id="dtr-date-to" type="date" name="date_to" value="{{ date_to }}">
+      </div>
+      <div class="admin-dtr-filter-actions">
+        <button class="button button-primary" type="submit">Apply filters</button>
+        <a class="button button-secondary" href="{% url 'portal:dtr_queue' %}">Clear</a>
+      </div>
+    </form>
+  </section>
+
+  <section class="panel admin-dtr-results" aria-label="Attendance records">
+    <div class="section-heading">
+      <h2>Attendance records</h2>
+      <span class="muted">{{ page_obj.paginator.count }} result{{ page_obj.paginator.count|pluralize }}{% if page_obj.paginator.num_pages > 1 %} · Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}{% endif %}</span>
+    </div>
+    <div class="table-wrap admin-dtr-table-wrap">
+      <table class="admin-dtr-table">
+        <thead><tr><th>Intern</th><th>Date</th><th>Time in</th><th>Time out</th><th>Hours</th><th>Review status</th><th>Actions</th></tr></thead>
+        <tbody>
+          {% for log in logs %}
+          <tr>
+            <td data-label="Intern">
+              <strong>{{ log.intern.user.get_full_name|default:log.intern.user.username }}</strong>
+              <small>{{ log.intern.student_id|default:log.intern.user.username }}</small>
+              <small>{{ log.company_label }}{% if log.worksite_label %} · {{ log.worksite_label }}{% endif %}</small>
+            </td>
+            <td data-label="Date">{{ log.work_date|date:"M j, Y" }}</td>
+            <td data-label="Time in">{{ log.clock_in|date:"H:i"|default:"—" }}{% if log.clock_in and log.time_in_approved %}<span class="status status-good">Approved</span>{% elif log.clock_in %}<span class="status status-warning">Pending</span>{% endif %}</td>
+            <td data-label="Time out">{{ log.clock_out|date:"H:i"|default:"—" }}{% if log.clock_out and log.time_out_approved %}<span class="status status-good">Approved</span>{% elif log.clock_out %}<span class="status status-warning">Pending</span>{% endif %}</td>
+            <td data-label="Hours">{{ log.hours_worked|floatformat:2 }} h</td>
+            <td data-label="Review status"><span class="status {{ log.review_state_class }}">{{ log.review_state }}</span></td>
+            <td data-label="Actions" class="admin-dtr-actions">
+              <div class="admin-dtr-action-buttons">
+                <form method="post" action="{% url 'portal:approve_dtr' log.id %}" class="capture-actions">
+                  {% csrf_token %}
+                  {% if log.clock_in and not log.time_in_approved and not log.pending_time_in_face_capture %}<button class="button button-small button-approve" type="submit" name="event" value="time_in">Approve time in</button>{% endif %}
+                  {% if log.clock_out and not log.time_out_approved and not log.pending_time_out_face_capture %}<button class="button button-small button-approve" type="submit" name="event" value="time_out">Approve time out</button>{% endif %}
+                </form>
+                <details class="admin-dtr-details">
+                  <summary>Details{% if log.face_captures.all %} · {{ log.face_captures.all|length }} capture{{ log.face_captures.all|length|pluralize }}{% endif %}</summary>
+                  <div class="admin-dtr-detail-content">
+                    <p><strong>Placement:</strong> {% if log.intern.placement_type == 'external' %}External: {{ log.intern.external_host|default:"Host not entered" }}{% else %}{{ log.intern.get_placement_type_display }}{% endif %}</p>
+                    {% if log.notes %}<p><strong>Work note:</strong> {{ log.notes }}</p>{% endif %}
+                    <div class="admin-dtr-verification-grid">
+                      <p><strong>Time-in face check:</strong> {{ log.get_clock_in_face_status_display }}{% if log.clock_in_face_score != None %} ({{ log.clock_in_face_score|floatformat:3 }}){% endif %}</p>
+                      <p><strong>Time-out face check:</strong> {{ log.get_clock_out_face_status_display }}{% if log.clock_out_face_score != None %} ({{ log.clock_out_face_score|floatformat:3 }}){% endif %}</p>
+                    </div>
+                    {% for capture in log.face_captures.all %}
+                    <article class="capture-item">
+                      <div class="capture-item-head"><strong>{{ capture.get_event_display }}</strong><span class="muted">{{ capture.captured_at|date:"M j, Y H:i:s" }} · {{ capture.get_face_status_display }}</span></div>
+                      <div class="capture-item-meta">
+                        {% if capture.location_status == 'inside' %}<span class="status status-good">Within worksite radius</span>{% elif capture.location_status == 'unknown' %}<span class="status status-neutral">Location not recorded</span>{% else %}<span class="status status-warning">{{ capture.get_location_status_display }}</span>{% endif %}
+                        {% if capture.distance_meters != None %}<span class="muted">{{ capture.distance_meters|floatformat:0 }} m away · allowed {{ capture.allowed_radius_meters }} m</span>{% endif %}
+                        {% if capture.accuracy_meters != None %}<span class="muted">GPS accuracy ±{{ capture.accuracy_meters|floatformat:1 }} m</span>{% endif %}
+                        {% if capture.latitude != None and capture.longitude != None %}<span class="muted">{{ capture.latitude }}, {{ capture.longitude }}</span>{% endif %}
+                      </div>
+                      {% if capture.location_reason %}<p class="capture-reason"><strong>Intern explanation:</strong> {{ capture.location_reason }}</p>{% endif %}
+                      <div class="capture-item-foot">
+                        <span class="muted">{{ capture.get_review_status_display }}{% if capture.reviewed_by %} · Reviewed by {{ capture.reviewed_by.get_full_name|default:capture.reviewed_by.username }}{% endif %}</span>
+                        {% if capture.encrypted_image and capture.image_expires_at > now %}<a class="button button-small button-secondary" href="{% url 'portal:attendance_face_capture_image' capture.pk %}" target="_blank" rel="noopener noreferrer">View capture</a>{% elif capture.image_expires_at <= now %}<span class="muted">Image expired</span>{% else %}<span class="muted">No image available</span>{% endif %}
+                      </div>
+                      {% if capture.review_status == 'pending' %}
+                      <form method="post" action="{% url 'portal:review_attendance_face_capture' capture.pk %}" class="capture-actions">
+                        {% csrf_token %}
+                        <button class="button button-small button-approve" type="submit" name="action" value="approve">Approve {{ capture.get_event_display|lower }}</button>
+                        <button class="button button-small button-reject" type="submit" name="action" value="reject" onclick="return confirm('Reject this {{ capture.get_event_display|lower }} event?')">Reject {{ capture.get_event_display|lower }}</button>
+                      </form>
+                      {% endif %}
+                    </article>
+                    {% empty %}<p class="muted">No face captures are attached to this attendance record.</p>{% endfor %}
+                  </div>
+                </details>
+              </div>
+            </td>
+          </tr>
+          {% empty %}
+          <tr><td colspan="7" class="empty-state-cell">No attendance records yet, or none match these filters.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if page_obj.has_other_pages %}
+    <nav class="pagination" aria-label="Attendance record pages">
+      {% if page_obj.has_previous %}<a class="button button-small button-secondary" href="?{% if query_string %}{{ query_string }}&amp;{% endif %}page={{ page_obj.previous_page_number }}">Previous</a>{% endif %}
+      <span>Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+      {% if page_obj.has_next %}<a class="button button-small button-secondary" href="?{% if query_string %}{{ query_string }}&amp;{% endif %}page={{ page_obj.next_page_number }}">Next</a>{% endif %}
+    </nav>
+    {% endif %}
+  </section>
 </div>
-<section class="panel">
-	<div class="table-wrap">
-		<table>
-			<thead><tr><th>Intern</th><th>Placement</th><th>Date</th><th>Time in</th><th>Face verification (in)</th><th>Time out</th><th>Face verification (out)</th><th>Hours</th><th>Time in approval</th><th>Time out approval</th><th>Face captures / exceptions</th><th>Actions</th></tr></thead>
-			<tbody>
-				{% for log in logs %}
-				<tr>
-					<td>{{ log.intern.user.get_full_name|default:log.intern.user.username }}</td>
-					<td>{% if log.intern.placement_type == 'external' %}External: {{ log.intern.external_host }}{% else %}{{ log.intern.get_placement_type_display }}{% endif %}</td>
-					<td>{{ log.work_date }}</td>
-					<td>{{ log.clock_in|date:"H:i"|default:"—" }}</td>
-					<td>{{ log.get_clock_in_face_status_display }}{% if log.clock_in_face_score != None %} ({{ log.clock_in_face_score|floatformat:3 }}){% endif %}</td>
-					<td>{{ log.clock_out|date:"H:i"|default:"—" }}</td>
-					<td>{{ log.get_clock_out_face_status_display }}{% if log.clock_out_face_score != None %} ({{ log.clock_out_face_score|floatformat:3 }}){% endif %}</td>
-					<td>{{ log.hours_worked }}</td>
-					<td>{% if log.pending_time_in_face_capture %}<span class="status">Awaiting approval</span>{% elif not log.clock_in %}<span class="status status-neutral">Not recorded</span>{% elif log.time_in_approved %}<span class="status status-good">Approved</span>{% else %}<span class="status">Pending</span>{% endif %}</td>
-					<td>{% if log.pending_time_out_face_capture %}<span class="status">Awaiting approval</span>{% elif not log.clock_out %}<span class="status status-neutral">Not recorded</span>{% elif log.time_out_approved %}<span class="status status-good">Approved</span>{% else %}<span class="status">Pending</span>{% endif %}</td>
-					<td>
-						{% for capture in log.face_captures.all %}
-						<div class="capture-item">
-							<div class="capture-item-head">
-								<strong>{{ capture.get_event_display }}</strong>
-								<span class="muted">at {{ capture.captured_at|date:"H:i:s" }} · {{ capture.get_face_status_display }}{% if capture.face_score != None %} ({{ capture.face_score|floatformat:3 }}){% endif %}</span>
-							</div>
-							<div class="capture-item-meta">
-								{% if capture.location_status == 'inside' %}<span class="status status-good">Within worksite radius</span>{% elif capture.location_status == 'unknown' %}<span class="status status-neutral">Location status not recorded</span>{% else %}<span class="status status-risk">Location exception: {{ capture.get_location_status_display }}</span>{% endif %}
-								{% if capture.distance_meters != None %}<span class="muted">{{ capture.distance_meters|floatformat:0 }} m away (allowed {{ capture.allowed_radius_meters }} m)</span>{% endif %}
-								{% if capture.latitude != None and capture.longitude != None %}<span class="muted">Location {{ capture.latitude }}, {{ capture.longitude }}</span>{% endif %}
-							</div>
-							{% if capture.location_reason %}<p class="capture-reason"><strong>Intern explanation:</strong> {{ capture.location_reason }}</p>{% endif %}
-							<div class="capture-item-foot">
-								<span class="muted">{{ capture.get_review_status_display }}</span>
-								{% if capture.encrypted_image and capture.image_expires_at > now %}
-								<a class="button button-small button-secondary" href="{% url 'portal:attendance_face_capture_image' capture.pk %}" target="_blank" rel="noopener noreferrer">View capture</a>
-								{% elif capture.image_expires_at <= now %}<span class="muted">Image expired</span>{% else %}<span class="muted">No valid image</span>{% endif %}
-							</div>
-							{% if capture.review_status == 'pending' %}
-							<form method="post" action="{% url 'portal:review_attendance_face_capture' capture.pk %}" class="capture-actions">
-								{% csrf_token %}
-								<button class="button button-small button-approve" type="submit" name="action" value="approve">Approve {{ capture.get_event_display|lower }}</button>
-								<button class="button button-small button-reject" type="submit" name="action" value="reject">Reject {{ capture.get_event_display|lower }}</button>
-							</form>
-							{% elif capture.reviewed_by %}<small class="muted">Reviewed by {{ capture.reviewed_by.get_full_name|default:capture.reviewed_by.username }}</small>{% endif %}
-						</div>
-						{% empty %}<span class="muted">No captures</span>{% endfor %}
-					</td>
-					<td>
-						<form method="post" action="{% url 'portal:approve_dtr' log.id %}" class="capture-actions">
-							{% csrf_token %}
-							{% if log.clock_in and not log.time_in_approved and not log.pending_time_in_face_capture %}<button class="button button-small button-approve" type="submit" name="event" value="time_in">Approve time in</button>{% endif %}
-							{% if log.clock_out and not log.time_out_approved and not log.pending_time_out_face_capture %}<button class="button button-small button-approve" type="submit" name="event" value="time_out">Approve time out</button>{% endif %}
-						</form>
-						{% if not log.clock_in and not log.clock_out %}<small class="approval-requirement">Waiting for time in and time out.</small>{% endif %}
-					</td>
-				</tr>
-				{% empty %}
-				<tr><td colspan="12" class="muted">No attendance records yet.</td></tr>
-				{% endfor %}
-			</tbody>
-		</table>
-	</div>
-</section>
 {% endblock %}

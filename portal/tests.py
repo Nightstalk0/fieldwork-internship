@@ -4185,6 +4185,51 @@ class PortalWorkflowTests(TestCase):
         self.assertTrue(log.clock_in_within_location)
         self.assertTrue(log.clock_out_within_location)
 
+    def test_admin_dtr_queue_filters_paginates_and_hides_secondary_fields(self):
+        self._complete_intern_profile()
+        self.client.force_login(User.objects.create_user(username="dtr-admin", role=User.Role.COORDINATOR))
+        today = timezone.localdate()
+        now = timezone.now()
+        AttendanceLog.objects.create(
+            intern=self.intern,
+            work_date=today,
+            clock_in=now,
+        )
+        AttendanceLog.objects.create(
+            intern=self.intern,
+            work_date=today - timedelta(days=1),
+            clock_in=now - timedelta(days=1),
+            clock_out=now - timedelta(days=1) + timedelta(hours=8),
+            time_in_approved=True,
+            time_out_approved=True,
+        )
+        for offset in range(2, 30):
+            AttendanceLog.objects.create(intern=self.intern, work_date=today - timedelta(days=offset))
+
+        url = reverse("portal:dtr_queue")
+        all_records = self.client.get(url, {"q": self.intern.user.username, "status": "all"})
+        self.assertEqual(all_records.status_code, 200)
+        self.assertEqual(all_records.context["page_obj"].paginator.count, 30)
+        self.assertContains(all_records, "Page 1 of 2")
+        self.assertContains(all_records, "Details")
+
+        page_two = self.client.get(url, {"q": self.intern.user.username, "status": "all", "page": "2"})
+        self.assertEqual(len(page_two.context["logs"]), 5)
+        self.assertContains(page_two, "Page 2 of 2")
+
+        pending = self.client.get(url, {
+            "q": self.intern.user.username,
+            "status": "pending",
+            "date_from": today.isoformat(),
+            "date_to": today.isoformat(),
+        })
+        self.assertEqual(pending.context["page_obj"].paginator.count, 1)
+        self.assertContains(pending, "Needs review")
+
+        approved = self.client.get(url, {"status": "approved"})
+        self.assertEqual(approved.context["page_obj"].paginator.count, 1)
+        self.assertContains(approved, "Fully approved")
+
     def test_intern_to_company_placement_guards_search_skill_match_and_navigation(self):
         self.intern.course = "Computer Science"
         self.intern.save(update_fields=("course",))

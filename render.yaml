@@ -11,6 +11,8 @@ services:
         value: django_ims.settings
       - key: DEBUG
         value: "false"
+      - key: CAPTCHA_ENABLED
+        value: "true"
       - key: ALLOWED_HOSTS
         value: fieldwork-internship.onrender.com
       - key: SECRET_KEY

@@ -15,6 +15,21 @@
     <small>Registered profiles</small>
   </div>
   <div class="metric">
+    <span><i class="metric-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18M5 21V7l7-4 7 4v14M10 21v-4h4v4"/></svg></i>Companies</span>
+    <strong>{{ company_count }}</strong>
+    <small>{{ pending_company_verification_count }} awaiting verification</small>
+  </div>
+  <div class="metric">
+    <span><i class="metric-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/></svg></i>Accepted placements</span>
+    <strong>{{ active_placement_count }}</strong>
+    <small>{{ pending_application_count }} applications under review</small>
+  </div>
+  <div class="metric">
+    <span><i class="metric-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/></svg></i>OJT progress</span>
+    <strong>{{ total_approved_hours }} h</strong>
+    <small>{{ interns_at_hour_target_count }} interns reached {{ rendered_hours_cap }} approved hours</small>
+  </div>
+  <div class="metric">
     <span><i class="metric-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></i>Pending DTR events</span>
     <strong>{{ pending_dtr_count }}</strong>
     <small><a href="{% url 'portal:dtr_queue' %}">Review attendance</a></small>
@@ -34,6 +49,16 @@
     <strong>{{ active_worksite_count }}</strong>
     <small>Company and external placements</small>
   </div>
+  <div class="metric">
+    <span><i class="metric-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 5h18M5 5v14h14V5M8 9h8M8 13h8"/></svg></i>Worksites to review</span>
+    <strong>{{ pending_worksite_request_count }}</strong>
+    <small><a href="{% url 'portal:worksite_management' %}?status=pending">Open Worksite Management</a></small>
+  </div>
+  <div class="metric">
+    <span><i class="metric-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="10" r="3"/><path d="M7 19c.8-2 2.4-3 5-3s4.2 1 5 3M3 7V5a2 2 0 0 1 2-2h2m10 0h2a2 2 0 0 1 2 2v2m0 10v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/></svg></i>Face enrollment reviews</span>
+    <strong>{{ pending_face_review_count }}</strong>
+    <small><a href="{% url 'portal:admin_face_approvals' %}">Review enrollment requests</a></small>
+  </div>
   {% if is_admin %}
   <div class="metric">
     <span><i class="metric-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/></svg></i>Approval Center</span>
@@ -41,6 +66,19 @@
     <small><a href="{% url 'portal:admin_approvals' %}">Review pending submissions</a></small>
   </div>
   {% endif %}
+</section>
+<section class="panel">
+  <div class="section-heading">
+    <h2>Recent activity</h2>
+    <a href="{% url 'portal:admin_audit' %}">View audit log</a>
+  </div>
+  <ul class="plain-list">
+    {% for item in recent_activity %}
+    <li><span>{{ item.action }} · {{ item.object_type }}{% if item.object_id %} #{{ item.object_id }}{% endif %}</span><span class="muted">{% if item.actor %}{{ item.actor.get_full_name|default:item.actor.username }} · {% endif %}{{ item.created_at|date:"M j, Y H:i" }}</span></li>
+    {% empty %}
+    <li class="empty-state-inline"><span>No recorded Admin activity yet.</span></li>
+    {% endfor %}
+  </ul>
 </section>
 <section class="panel">
   <div class="section-heading">

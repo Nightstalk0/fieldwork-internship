@@ -1197,3 +1197,53 @@ input:focus, select:focus, textarea:focus { outline: .1875rem solid rgba(72, 38,
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
+
+/* Compact Admin attendance review */
+.admin-dtr-page { max-width: 78rem; margin-inline: auto; }
+.admin-dtr-filters { padding: 1rem 1.125rem; }
+.admin-dtr-filter-form { display: grid; grid-template-columns: minmax(14rem, 2fr) repeat(3, minmax(9rem, 1fr)) auto; align-items: end; gap: .75rem; }
+.admin-dtr-filter-form .filter-field { min-width: 0; }
+.admin-dtr-filter-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.admin-dtr-results .section-heading { margin-bottom: .75rem; }
+.admin-dtr-table-wrap { overflow-x: auto; }
+.table-wrap table.admin-dtr-table { width: 100%; min-width: 0; table-layout: fixed; }
+.admin-dtr-table th, .admin-dtr-table td { padding: .7rem .55rem; vertical-align: middle; overflow-wrap: anywhere; }
+.admin-dtr-table th:nth-child(1) { width: 20%; }
+.admin-dtr-table th:nth-child(2) { width: 11%; }
+.admin-dtr-table th:nth-child(3), .admin-dtr-table th:nth-child(4) { width: 12%; }
+.admin-dtr-table th:nth-child(5) { width: 9%; }
+.admin-dtr-table th:nth-child(6) { width: 13%; }
+.admin-dtr-table th:nth-child(7) { width: 23%; }
+.admin-dtr-table td:first-child strong, .admin-dtr-table td:first-child small { display: block; }
+.admin-dtr-table td:first-child small { margin-top: .15rem; }
+.admin-dtr-table td .status { margin-top: .2rem; }
+.admin-dtr-action-buttons { display: grid; justify-items: start; gap: .45rem; }
+.admin-dtr-action-buttons .capture-actions { margin: 0; }
+.admin-dtr-details { width: 100%; }
+.admin-dtr-details summary { color: var(--primary); font-weight: 700; cursor: pointer; }
+.admin-dtr-detail-content { display: grid; gap: .5rem; margin-top: .6rem; padding: .75rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-soft); }
+.admin-dtr-detail-content > p, .admin-dtr-verification-grid p { margin: 0; }
+.admin-dtr-verification-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .4rem .8rem; }
+@media (max-width: 70rem) {
+  .admin-dtr-filter-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .admin-dtr-search { grid-column: 1 / -1; }
+}
+@media (max-width: 48rem) {
+  .admin-dtr-page { max-width: none; }
+  .admin-dtr-filters { padding: .875rem; }
+  .admin-dtr-filter-form { grid-template-columns: minmax(0, 1fr); }
+  .admin-dtr-search { grid-column: auto; }
+  .admin-dtr-filter-actions { display: grid; grid-template-columns: 1fr 1fr; }
+  .admin-dtr-table-wrap { overflow: visible; border: 0; }
+  .table-wrap table.admin-dtr-table { display: block; }
+  .admin-dtr-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+  .admin-dtr-table tbody { display: grid; gap: .75rem; }
+  .admin-dtr-table tbody tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .15rem .5rem; padding: .65rem; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); }
+  .admin-dtr-table tbody tr > td { min-width: 0; display: grid; align-content: start; gap: .2rem; padding: .45rem; border: 0; }
+  .admin-dtr-table tbody tr > td::before { content: attr(data-label); color: var(--muted); font-size: .72rem; font-weight: 700; }
+  .admin-dtr-table tbody tr > td[data-label="Intern"], .admin-dtr-table tbody tr > td[data-label="Actions"], .admin-dtr-table tbody tr > td[colspan] { grid-column: 1 / -1; }
+  .admin-dtr-table .admin-dtr-action-buttons { width: 100%; }
+  .admin-dtr-table .admin-dtr-action-buttons .capture-actions { width: 100%; }
+  .admin-dtr-table .admin-dtr-action-buttons .button { min-height: 2.75rem; }
+  .admin-dtr-verification-grid { grid-template-columns: minmax(0, 1fr); }
+}

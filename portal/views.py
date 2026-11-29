@@ -3588,12 +3588,30 @@ def coordinator_dashboard(request):
         status=FaceEnrollmentSubmission.Status.PENDING,
     ).count()
     pending_company_verification_count = CompanyProfile.objects.filter(verified=False).count()
-    context = {
-        "intern_count": InternProfile.objects.filter(
+    intern_ids = list(
+        InternProfile.objects.filter(
             user__role=User.Role.INTERN,
             user__is_staff=False,
             user__is_superuser=False,
+        ).values_list("pk", flat=True)
+    )
+    approved_hours_by_intern = _approved_hours_by_intern(intern_ids)
+    context = {
+        "intern_count": len(intern_ids),
+        "rendered_hours_cap": OJT_RENDERED_HOURS_CAP,
+        "company_count": CompanyProfile.objects.count(),
+        "active_placement_count": Application.objects.filter(
+            intern_id__in=intern_ids,
+            status=Application.Status.ACCEPTED,
         ).count(),
+        "pending_application_count": Application.objects.filter(
+            status__in=(Application.Status.SUBMITTED, Application.Status.REVIEWING),
+        ).count(),
+        "interns_at_hour_target_count": sum(
+            hours >= OJT_RENDERED_HOURS_CAP
+            for hours in approved_hours_by_intern.values()
+        ),
+        "total_approved_hours": round(sum(approved_hours_by_intern.values()), 2),
         "pending_dtr_count": pending_dtr_count,
         "pending_daily_report_count": pending_daily_report_count,
         "external_interns_without_worksite_count": external_interns.exclude(
@@ -3603,6 +3621,9 @@ def coordinator_dashboard(request):
         "pending_worksite_request_count": pending_worksite_request_count,
         "pending_face_reenrollment_count": pending_face_reenrollment_count,
         "pending_face_submission_count": pending_face_submission_count,
+        "pending_face_review_count": pending_face_reenrollment_count + pending_face_submission_count,
+        "pending_company_verification_count": pending_company_verification_count,
+        "recent_activity": AuditLog.objects.select_related("actor").order_by("-created_at")[:8],
         "pending_approval_center_count": (
             pending_worksite_request_count
             + pending_face_reenrollment_count
@@ -3654,10 +3675,99 @@ def dtr_queue(request):
     logs = AttendanceLog.objects.select_related("intern__user").prefetch_related(
         "face_captures",
         "face_captures__reviewed_by",
-    ).order_by("-work_date")
+        "intern__applications__posting__company",
+        "intern__attendance_worksites",
+    ).order_by("-work_date", "-pk")
+    search = request.GET.get("q", "").strip()
+    selected_status = request.GET.get("status", "all")
+    date_from = request.GET.get("date_from", "").strip()
+    date_to = request.GET.get("date_to", "").strip()
+
+    if search:
+        logs = logs.filter(
+            Q(intern__user__first_name__icontains=search)
+            | Q(intern__user__last_name__icontains=search)
+            | Q(intern__user__username__icontains=search)
+            | Q(intern__student_id__icontains=search)
+        )
+    parsed_date_from = parse_date(date_from)
+    parsed_date_to = parse_date(date_to)
+    if parsed_date_from:
+        logs = logs.filter(work_date__gte=parsed_date_from)
+    if parsed_date_to:
+        logs = logs.filter(work_date__lte=parsed_date_to)
+
+    pending_event = (
+        Q(clock_in__isnull=False, time_in_approved=False)
+        | Q(clock_out__isnull=False, time_out_approved=False)
+        | Q(face_captures__review_status=AttendanceFaceCapture.ReviewStatus.PENDING)
+    )
+    if selected_status == "pending":
+        logs = logs.filter(pending_event).distinct()
+    elif selected_status == "approved":
+        logs = logs.filter(time_in_approved=True, time_out_approved=True)
+    elif selected_status == "incomplete":
+        logs = logs.filter(Q(clock_in__isnull=True) | Q(clock_out__isnull=True))
+    else:
+        selected_status = "all"
+
+    pending_dtr_count = pending_attendance_approval_count(AttendanceLog.objects.all())
+    page_obj = Paginator(logs, 25).get_page(request.GET.get("page"))
+    for log in page_obj:
+        if log.intern.placement_type == InternProfile.PlacementType.EXTERNAL:
+            log.company_label = f"External: {log.intern.external_host or 'host not entered'}"
+        else:
+            accepted_application = next(
+                (
+                    application
+                    for application in log.intern.applications.all()
+                    if application.status == Application.Status.ACCEPTED
+                ),
+                None,
+            )
+            if accepted_application and accepted_application.posting_id:
+                company = accepted_application.posting.company
+                log.company_label = company.company_name or company.organization
+            else:
+                log.company_label = "No accepted company"
+        log.worksite_label = next(
+            (
+                worksite.name
+                for worksite in log.intern.attendance_worksites.all()
+                if worksite.is_active
+                and worksite.approval_status == WorksiteLocation.ApprovalStatus.APPROVED
+            ),
+            "",
+        )
+        has_pending_capture = bool(log.pending_time_in_face_capture or log.pending_time_out_face_capture)
+        has_unapproved_time = bool(
+            (log.clock_in and not log.time_in_approved)
+            or (log.clock_out and not log.time_out_approved)
+        )
+        if has_pending_capture or has_unapproved_time:
+            log.review_state = "Needs review"
+            log.review_state_class = "status-warning"
+        elif log.approved:
+            log.review_state = "Approved"
+            log.review_state_class = "status-good"
+        elif log.clock_in or log.clock_out:
+            log.review_state = "In progress"
+            log.review_state_class = "status-neutral"
+        else:
+            log.review_state = "No time recorded"
+            log.review_state_class = "status-neutral"
+
+    query_params = request.GET.copy()
+    query_params.pop("page", None)
     return render(request, "portal/coordinator/dtr_queue.html", {
-        "logs": logs[:100],
-        "pending_dtr_count": pending_attendance_approval_count(logs),
+        "page_obj": page_obj,
+        "logs": page_obj.object_list,
+        "pending_dtr_count": pending_dtr_count,
+        "search": search,
+        "selected_status": selected_status,
+        "date_from": date_from,
+        "date_to": date_to,
+        "query_string": query_params.urlencode(),
         "now": timezone.now(),
     })
 
