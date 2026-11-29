@@ -35,7 +35,7 @@ from accounts.models import User
 
 from .forms import ApplicationSubmissionForm, CompanyProfileForm, DailyReportForm, DailyReportReviewForm, InternProfileForm, InternWorksiteRequestForm, PostingForm, ScorecardForm, ScorecardSelectionForm, WorksiteLocationForm
 from .models import AcademicPeriod, Application, AttendanceFaceCapture, AttendanceLog, AuditLog, CompanyProfile, DailyReport, FACE_CONSENT_VERSION, FaceEnrollment, FaceEnrollmentSubmission, FaceReenrollmentRequest, INSTITUTION_NAME, InternProfile, OJT_RENDERED_HOURS_CAP, Posting, RiskAssessment, Scorecard, WorksiteLocation, pending_attendance_approval_count
-from .utils import attendance_pdf, audit, certificate_pdf, haversine_distance_km
+from .utils import attendance_pdf, audit, certificate_pdf, haversine_distance_km, haversine_distance_meters
 from ml_engine.face_capture import FaceCaptureError, decode_camera_image, encode_camera_image
 from ml_engine.face_recognition import (
     COSINE_MATCH_THRESHOLD,
@@ -1434,41 +1434,47 @@ def _worksites_for_attendance(intern):
     locations = WorksiteLocation.objects.filter(
         is_active=True,
         approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
-    )
+    ).select_related("company", "application__posting__company")
     accepted_applications = Application.objects.filter(
         intern=intern,
         status=Application.Status.ACCEPTED,
     )
-    approved_intern_worksites = locations.filter(
-        intern=intern,
-        application__in=accepted_applications,
-    )
     if accepted_applications.exists():
-        return approved_intern_worksites
+        return locations.filter(
+            intern=intern,
+            application__in=accepted_applications,
+        ).order_by("-reviewed_at", "-created_at", "-pk")
     return locations.filter(
         company__isnull=True,
         intern=intern,
         application__isnull=True,
-    )
+    ).order_by("-reviewed_at", "-created_at", "-pk")
 
 
 def _attendance_location_status(worksites, latitude, longitude, accuracy_meters=None):
     if latitude is None or longitude is None:
         return AttendanceFaceCapture.LocationStatus.UNAVAILABLE, None, None
+    lat_val = float(latitude)
+    lon_val = float(longitude)
+    if (
+        not np.isfinite(lat_val)
+        or not np.isfinite(lon_val)
+        or not (-90.0 <= lat_val <= 90.0)
+        or not (-180.0 <= lon_val <= 180.0)
+    ):
+        return AttendanceFaceCapture.LocationStatus.UNAVAILABLE, None, None
 
     distances = []
     for worksite in worksites:
-        distance_meters = haversine_distance_km(
-            latitude,
-            longitude,
+        distance_meters = haversine_distance_meters(
+            lat_val,
+            lon_val,
             worksite.latitude,
             worksite.longitude,
-        ) * 1000
-        allowed_radius_meters = worksite.radius_meters or 100
-        if distance_meters <= allowed_radius_meters:
-            distances.append((distance_meters, allowed_radius_meters, True))
-        else:
-            distances.append((distance_meters, allowed_radius_meters, False))
+        )
+        allowed_radius_meters = worksite.radius_meters if worksite.radius_meters is not None else 100
+        within_location = distance_meters <= allowed_radius_meters
+        distances.append((distance_meters, allowed_radius_meters, within_location))
 
     if not distances:
         return AttendanceFaceCapture.LocationStatus.UNAVAILABLE, None, None
@@ -1478,15 +1484,36 @@ def _attendance_location_status(worksites, latitude, longitude, accuracy_meters=
         eligible_sites or distances,
         key=lambda entry: entry[0],
     )
-    if accuracy_meters is None or accuracy_meters > settings.GPS_MAX_ACCURACY_METERS:
+    accuracy_val = float(accuracy_meters) if accuracy_meters is not None else None
+    if (
+        accuracy_val is None
+        or not np.isfinite(accuracy_val)
+        or accuracy_val <= 0
+        or accuracy_val > settings.GPS_MAX_ACCURACY_METERS
+    ):
         location_status = AttendanceFaceCapture.LocationStatus.UNAVAILABLE
+    elif within_location:
+        location_status = AttendanceFaceCapture.LocationStatus.INSIDE
+    elif (distance_meters - accuracy_val) <= radius_meters:
+        location_status = AttendanceFaceCapture.LocationStatus.UNCERTAIN
     else:
-        location_status = (
-            AttendanceFaceCapture.LocationStatus.INSIDE
-            if within_location
-            else AttendanceFaceCapture.LocationStatus.OUTSIDE
-        )
+        location_status = AttendanceFaceCapture.LocationStatus.OUTSIDE
     return location_status, round(distance_meters, 2), radius_meters
+
+
+def _attendance_location_message(location_status, allowed_radius_meters, latitude, longitude, accuracy_meters):
+    radius = allowed_radius_meters or 100
+    if location_status == AttendanceFaceCapture.LocationStatus.INSIDE:
+        return f"You are within the approved {radius}-meter worksite radius. You can proceed with attendance."
+    if location_status == AttendanceFaceCapture.LocationStatus.OUTSIDE:
+        return "You appear to be outside the approved worksite radius. Please move closer to your assigned worksite."
+    if location_status == AttendanceFaceCapture.LocationStatus.UNCERTAIN:
+        return "Your GPS signal is not accurate enough yet. Please wait a moment or retry."
+    if latitude is not None and longitude is not None and (
+        accuracy_meters is None or float(accuracy_meters) > settings.GPS_MAX_ACCURACY_METERS
+    ):
+        return "Your GPS signal is not accurate enough yet. Please wait a moment or retry."
+    return "We couldn't access your location. Please enable location permission in your browser and try again."
 
 
 def _location_fields(action):
@@ -1640,7 +1667,7 @@ def attendance_face_preview(request):
     worksites = list(_worksites_for_attendance(intern))
     if not worksites:
         return JsonResponse(
-            {"error": "No active worksite is assigned to your placement. Ask your coordinator or host company to enroll one."},
+            {"error": "No approved OJT worksite has been assigned yet. Please wait for Admin approval or contact the Admin."},
             status=409,
         )
     latitude, longitude = _coordinates(request, action)
@@ -1689,6 +1716,7 @@ def attendance_face_preview(request):
         request.POST.get("face_image", "").strip(),
         face_score,
     )
+    primary_worksite = worksites[0]
     return JsonResponse({
         **_face_check_feedback(face_status),
         **(
@@ -1697,7 +1725,17 @@ def attendance_face_preview(request):
             else {}
         ),
         "verification_token": verification_token,
+        "worksite_name": primary_worksite.name,
+        "worksite_address": primary_worksite.address,
         "location_status": location_status,
+        "location_uncertain": location_status == AttendanceFaceCapture.LocationStatus.UNCERTAIN,
+        "location_message": _attendance_location_message(
+            location_status,
+            allowed_radius_meters,
+            latitude,
+            longitude,
+            accuracy_meters,
+        ),
         "distance_meters": distance_meters,
         "allowed_radius_meters": allowed_radius_meters,
         "accuracy_meters": float(accuracy_meters) if accuracy_meters is not None else None,
@@ -1853,7 +1891,7 @@ def attendance(request):
                 )
         if not worksite_locations.exists():
             return attendance_response(
-                "No active worksite is assigned to your placement. Ask your coordinator or host company to enroll one.",
+                "No approved OJT worksite has been assigned yet. Please wait for Admin approval or contact the Admin.",
                 code="worksite_required",
                 status_code=409,
             )
@@ -2074,6 +2112,14 @@ def attendance(request):
 
     today_log = AttendanceLog.objects.filter(intern=intern, work_date=today).first()
     worksite_rows = list(worksite_locations)
+    primary_worksite = worksite_rows[0] if worksite_rows else None
+    assigned_company_name = ""
+    if primary_worksite:
+        if primary_worksite.application_id and primary_worksite.application.posting_id:
+            company = primary_worksite.application.posting.company
+            assigned_company_name = company.company_name or company.organization
+        elif intern.placement_type == InternProfile.PlacementType.EXTERNAL:
+            assigned_company_name = intern.external_host or ""
     face_enrollment = FaceEnrollment.objects.filter(intern=intern).first()
     dtr_context = _dtr_breakdown_context(intern, request.GET.get("period", "all"))
     pending_face_events = set()
@@ -2088,6 +2134,8 @@ def attendance(request):
         "today": today,
         "location_enrolled": bool(worksite_rows),
         "worksite_locations": worksite_rows,
+        "primary_worksite": primary_worksite,
+        "assigned_company_name": assigned_company_name,
         "gps_max_accuracy_meters": settings.GPS_MAX_ACCURACY_METERS,
         "attendance_worksites_json": [
             {

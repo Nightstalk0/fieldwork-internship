@@ -634,6 +634,7 @@ class AttendanceFaceCapture(models.Model):
         UNKNOWN = "unknown", "Location status not recorded"
         INSIDE = "inside", "Within worksite radius"
         OUTSIDE = "outside", "Outside worksite radius"
+        UNCERTAIN = "uncertain", "Uncertain GPS reading"
         UNAVAILABLE = "unavailable", "GPS unavailable"
 
     attendance_log = models.ForeignKey(

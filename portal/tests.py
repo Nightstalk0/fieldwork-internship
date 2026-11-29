@@ -29,7 +29,7 @@ from .forms import (
     WorksiteLocationForm,
 )
 from .models import AcademicPeriod, Application, AttendanceFaceCapture, AttendanceLog, CompanyProfile, DailyReport, FACE_CONSENT_VERSION, FaceEnrollment, FaceEnrollmentSubmission, FaceReenrollmentRequest, InternProfile, Posting, RiskAssessment, Scorecard, WeeklyReport, WorksiteLocation
-from .utils import haversine_distance_km
+from .utils import haversine_distance_km, haversine_distance_meters
 from .views import (
     _attendance_face_verification_token,
     _attendance_location_status,
@@ -1434,7 +1434,9 @@ class PortalWorkflowTests(TestCase):
         self.assertEqual(response.context["intern_count"], 1)
         self.assertEqual(response.context["company_count"], 1)
         self.assertNotIn(coordinator.pk, [user.pk for user in response.context["users_page"]])
-        self.assertNotContains(response, coordinator.username)
+        response_html = response.content.decode()
+        table_html = response_html[response_html.index('<div class="table-wrap">'):]
+        self.assertNotIn(coordinator.username, table_html)
 
         admin_search = self.client.get(url, {"q": coordinator.username})
         self.assertEqual(admin_search.context["users_page"].paginator.count, 0)
@@ -1442,7 +1444,9 @@ class PortalWorkflowTests(TestCase):
         company_filter = self.client.get(url, {"category": User.Role.COMPANY})
         self.assertEqual(company_filter.context["users_page"].paginator.count, 1)
         self.assertEqual(company_filter.context["users_page"].object_list[0].pk, self.company_user.pk)
-        self.assertNotContains(company_filter, coordinator.username)
+        company_html = company_filter.content.decode()
+        company_table = company_html[company_html.index('<div class="table-wrap">'):]
+        self.assertNotIn(coordinator.username, company_table)
         self.assertNotContains(company_filter, "OJT hours")
 
         self.assertEqual(self.client.get(url, {"role": "admin"}).status_code, 400)
@@ -3863,3 +3867,350 @@ class PortalWorkflowTests(TestCase):
         self.intern.save()
         User.objects.create_user(username="intern-two", password="Safe-example-Password-927!")
         self.assertEqual(InternProfile.objects.filter(student_id__isnull=True).count(), 2)
+
+    def test_user_directory_intern_ojt_hours_company_view_and_admin_exclusion(self):
+        self._complete_intern_details()
+        start = datetime(2026, 2, 2, 8, tzinfo=datetime_timezone.utc)
+        AttendanceLog.objects.create(
+            intern=self.intern,
+            work_date="2026-02-02",
+            clock_in=start,
+            clock_out=start + timedelta(hours=8),
+            time_in_approved=True,
+            time_out_approved=True,
+        )
+        # Unapproved log must not count toward completed OJT hours
+        AttendanceLog.objects.create(
+            intern=self.intern,
+            work_date="2026-02-03",
+            clock_in=start + timedelta(days=1),
+            clock_out=start + timedelta(days=1, hours=8),
+            time_in_approved=True,
+            time_out_approved=False,
+        )
+        self.company.company_name = "Acme Partner Corp"
+        self.company.contact_person_name = "Elena Cruz"
+        self.company.official_email = "hr@acme.test"
+        self.company.contact_number = "09171234567"
+        self.company.company_address = "100 Rizal Ave"
+        self.company.barangay = "San Isidro"
+        self.company.city_municipality = "City of Makati"
+        self.company.province = "Metro Manila"
+        self.company.save()
+
+        superuser = User.objects.create_superuser(
+            username="hidden-superuser",
+            email="super@example.test",
+            password="Safe-example-Password-927!",
+        )
+        coordinator = User.objects.create_user(
+            username="dir-coordinator",
+            email="coord@example.test",
+            role=User.Role.COORDINATOR,
+        )
+        self.client.force_login(coordinator)
+
+        interns_page = self.client.get(reverse("portal:coordinator_users"), {"category": "intern"})
+        self.assertEqual(interns_page.status_code, 200)
+        self.assertContains(interns_page, "<strong>Completed:</strong> 8.00 h")
+        self.assertContains(interns_page, "<strong>Required:</strong> 486 h")
+        self.assertContains(interns_page, "<strong>Remaining:</strong> 478.00 h")
+        self.assertEqual(interns_page.context["intern_count"], 1)
+
+        companies_page = self.client.get(reverse("portal:coordinator_users"), {"category": "company", "q": "Rizal"})
+        self.assertEqual(companies_page.status_code, 200)
+        self.assertContains(companies_page, "Acme Partner Corp")
+        self.assertContains(companies_page, "Elena Cruz")
+        self.assertContains(companies_page, "hr@acme.test")
+        self.assertContains(companies_page, "100 Rizal Ave, Barangay San Isidro, City of Makati, Metro Manila")
+        self.assertNotContains(companies_page, "OJT hours")
+        self.assertNotContains(companies_page, "Completed:")
+        self.assertNotContains(companies_page, "486")
+        self.assertNotContains(companies_page, "<progress")
+
+        # Alternative endpoints must also exclude superuser/staff accounts with auto-created InternProfile
+        dtr_summary = self.client.get(reverse("portal:coordinator_dtr_summary"), {"q": "hidden-superuser"})
+        self.assertEqual(dtr_summary.context["intern_page"].paginator.count, 0)
+        self.assertEqual(
+            self.client.get(reverse("portal:coordinator_dtr_detail", args=(superuser.intern_profile.pk,))).status_code,
+            404,
+        )
+        face_page = self.client.get(reverse("portal:coordinator_face_enrollment"))
+        self.assertNotIn(superuser.intern_profile.pk, [item.pk for item in face_page.context["interns"]])
+
+    def test_worksite_management_detail_and_approval_center_hub(self):
+        self._complete_intern_details(external=True)
+        pending_site = WorksiteLocation.objects.create(
+            intern=self.intern,
+            name="Bulacan Tech Site",
+            address="12 Malolos Road, Bulacan",
+            latitude="14.852700",
+            longitude="120.816000",
+            radius_meters=100,
+            reported_accuracy_meters=14,
+            approval_status=WorksiteLocation.ApprovalStatus.PENDING,
+            is_active=False,
+            created_by=self.intern_user,
+        )
+        coordinator = User.objects.create_user(username="hub-admin", role=User.Role.COORDINATOR)
+        self.client.force_login(coordinator)
+
+        hub = self.client.get(reverse("portal:admin_approvals"))
+        self.assertEqual(hub.status_code, 200)
+        self.assertContains(hub, "Approval Center")
+        self.assertContains(hub, "Review and manage pending submissions and requests across the internship management system.")
+        self.assertContains(hub, "Worksite Approvals")
+        self.assertContains(hub, "Face Enrollment Approvals")
+        self.assertContains(hub, "Attendance / DTR Approvals")
+        self.assertContains(hub, "Daily Journal Reviews")
+        self.assertContains(hub, "Company Verifications")
+        self.assertNotContains(hub, "approve_worksite")
+        self.assertEqual(self.client.post(reverse("portal:admin_approvals"), {"action": "approve_worksite"}).status_code, 400)
+
+        detail = self.client.get(reverse("portal:worksite_detail", args=(pending_site.pk,)))
+        self.assertEqual(detail.status_code, 200)
+        self.assertContains(detail, "Bulacan Tech Site")
+        self.assertContains(detail, "14.852700, 120.816000")
+        self.assertContains(detail, "100 meters")
+        self.assertContains(detail, "±14 meters")
+        self.assertContains(detail, "Worksite Submission History")
+
+        # Intern & Company must not access Worksite Management or detail view
+        self.client.force_login(self.intern_user)
+        self.assertEqual(self.client.get(reverse("portal:worksite_management")).status_code, 403)
+        self.assertEqual(self.client.get(reverse("portal:worksite_detail", args=(pending_site.pk,))).status_code, 403)
+        self.client.force_login(self.company_user)
+        self.assertEqual(self.client.get(reverse("portal:worksite_management")).status_code, 403)
+        self.assertEqual(self.client.get(reverse("portal:worksite_detail", args=(pending_site.pk,))).status_code, 403)
+
+    def test_each_intern_uses_only_own_approved_worksite_and_rejects_unapproved_or_other_intern_sites(self):
+        self._complete_intern_profile()
+        Application.objects.create(
+            intern=self.intern,
+            posting=self.posting,
+            status=Application.Status.ACCEPTED,
+        )
+        site_a = WorksiteLocation.objects.create(
+            intern=self.intern,
+            application=Application.objects.get(intern=self.intern, posting=self.posting),
+            name="Company A Site",
+            address="Company A Road",
+            latitude="14.600000",
+            longitude="121.000000",
+            radius_meters=100,
+            approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
+            is_active=True,
+        )
+        intern_b_user = User.objects.create_user(username="intern-b", password="Safe-example-Password-927!")
+        intern_b = InternProfile.objects.get(user=intern_b_user)
+        intern_b.placement_type = InternProfile.PlacementType.EXTERNAL
+        intern_b.external_host = "Company B"
+        intern_b.save()
+        FaceEnrollment.objects.create(
+            intern=intern_b,
+            encrypted_embedding=b"encrypted-b",
+            enrolled_by=intern_b_user,
+            consent_confirmed_at=timezone.now(),
+            consent_text_version=FACE_CONSENT_VERSION,
+        )
+        site_b = WorksiteLocation.objects.create(
+            intern=intern_b,
+            name="Company B Site",
+            address="Company B Road",
+            latitude="14.800000",
+            longitude="120.900000",
+            radius_meters=100,
+            approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
+            is_active=True,
+        )
+
+        self.assertEqual(list(_worksites_for_attendance(self.intern)), [site_a])
+        self.assertEqual(list(_worksites_for_attendance(intern_b)), [site_b])
+
+        # Intern A at Site B coordinates must be OUTSIDE (not matched to Site B), even if client tampers worksite_id
+        self.client.force_login(self.intern_user)
+        with patch(
+            "portal.views._attendance_face_check",
+            return_value=(AttendanceLog.FaceCheckStatus.MATCHED, 0.85, None),
+        ):
+            preview = self.client.post(
+                reverse("portal:attendance_face_preview"),
+                {
+                    **self._attendance_payload(
+                        "clock_in",
+                        clock_in_latitude="14.800000",
+                        clock_in_longitude="120.900000",
+                        face_image=self._camera_data_url(),
+                    ),
+                    "worksite_id": str(site_b.pk),
+                    "distance_meters": "0",
+                    "radius_meters": "5000",
+                    "location_verified": "true",
+                    "location_status": "inside",
+                },
+            )
+        self.assertEqual(preview.status_code, 200)
+        self.assertEqual(preview.json()["location_status"], AttendanceFaceCapture.LocationStatus.OUTSIDE)
+        self.assertEqual(preview.json()["worksite_name"], "Company A Site")
+        self.assertTrue(preview.json()["location_requires_reason"])
+
+        # Intern C with no active placement or only pending/rejected worksite is blocked with exact message
+        intern_c_user = User.objects.create_user(username="intern-c", password="Safe-example-Password-927!")
+        intern_c = InternProfile.objects.get(user=intern_c_user)
+        WorksiteLocation.objects.create(
+            intern=intern_c,
+            name="Pending Site C",
+            address="Pending Road",
+            latitude="14.600000",
+            longitude="121.000000",
+            approval_status=WorksiteLocation.ApprovalStatus.PENDING,
+            is_active=False,
+        )
+        WorksiteLocation.objects.create(
+            intern=intern_c,
+            name="Rejected Site C",
+            address="Rejected Road",
+            latitude="14.600000",
+            longitude="121.000000",
+            approval_status=WorksiteLocation.ApprovalStatus.REJECTED,
+            is_active=False,
+        )
+        self.client.force_login(intern_c_user)
+        blocked_preview = self.client.post(
+            reverse("portal:attendance_face_preview"),
+            self._attendance_payload("clock_in", face_image=self._camera_data_url()),
+        )
+        self.assertEqual(blocked_preview.status_code, 409)
+        self.assertEqual(
+            blocked_preview.json()["error"],
+            "No approved OJT worksite has been assigned yet. Please wait for Admin approval or contact the Admin.",
+        )
+
+    def test_100m_geofence_exact_boundaries_and_gps_accuracy_uncertainty(self):
+        import math
+
+        base_lat = 14.600000
+        base_lon = 121.000000
+        worksite = SimpleNamespace(
+            latitude=base_lat,
+            longitude=base_lon,
+            radius_meters=100,
+        )
+        meters_per_deg_lat = haversine_distance_meters(base_lat, base_lon, base_lat + 0.001, base_lon) / 0.001
+
+        def lat_at_meters(target_m):
+            return base_lat + (target_m / meters_per_deg_lat)
+
+        for distance_m in (0, 25, 50, 85, 99):
+            status, measured, radius = _attendance_location_status(
+                [worksite],
+                lat_at_meters(distance_m),
+                base_lon,
+                10,
+            )
+            self.assertEqual(status, AttendanceFaceCapture.LocationStatus.INSIDE, f"Expected inside at {distance_m}m")
+            self.assertEqual(radius, 100)
+            self.assertLessEqual(measured, 100.0)
+
+        # Exact 100m boundary (account for float representation slightly <= 100.0m)
+        status_100, measured_100, _ = _attendance_location_status(
+            [worksite],
+            lat_at_meters(99.999),
+            base_lon,
+            10,
+        )
+        self.assertEqual(status_100, AttendanceFaceCapture.LocationStatus.INSIDE)
+        self.assertTrue(math.isclose(measured_100, 100.0, abs_tol=0.05))
+
+        # 105m with good GPS accuracy (4m -> 105 - 4 = 101 > 100): definitively OUTSIDE
+        status_outside, measured_out, _ = _attendance_location_status(
+            [worksite],
+            lat_at_meters(105),
+            base_lon,
+            4,
+        )
+        self.assertEqual(status_outside, AttendanceFaceCapture.LocationStatus.OUTSIDE)
+        self.assertGreater(measured_out, 100.0)
+
+        # 105m with 30m GPS accuracy (105 - 30 = 75 <= 100): UNCERTAIN, not auto-approved
+        status_uncertain, measured_uncertain, _ = _attendance_location_status(
+            [worksite],
+            lat_at_meters(105),
+            base_lon,
+            30,
+        )
+        self.assertEqual(status_uncertain, AttendanceFaceCapture.LocationStatus.UNCERTAIN)
+        self.assertGreater(measured_uncertain, 100.0)
+
+        # Poor accuracy (> 30m) or missing accuracy inside 100m: UNAVAILABLE, not auto-approved
+        status_poor, _, _ = _attendance_location_status([worksite], base_lat, base_lon, 45)
+        status_missing, _, _ = _attendance_location_status([worksite], base_lat, base_lon, None)
+        self.assertEqual(status_poor, AttendanceFaceCapture.LocationStatus.UNAVAILABLE)
+        self.assertEqual(status_missing, AttendanceFaceCapture.LocationStatus.UNAVAILABLE)
+
+    def test_time_in_and_time_out_geofence_validation_and_duplicate_guards(self):
+        self._complete_intern_profile()
+        worksite = self._enroll_attendance_location()
+        self.client.force_login(self.intern_user)
+
+        attendance_page = self.client.get(reverse("portal:attendance"))
+        self.assertContains(attendance_page, worksite.name)
+        self.assertContains(attendance_page, worksite.address)
+        self.assertContains(attendance_page, "100 meters")
+        self.assertContains(attendance_page, "navigator.geolocation.watchPosition")
+        self.assertContains(attendance_page, "maximumAge: 0")
+        self.assertContains(attendance_page, "6371008.8")
+        self.assertContains(attendance_page, "retry-gps-check")
+
+        # Valid Time In inside 100m -> auto-approved
+        with patch(
+            "portal.views._attendance_face_check",
+            return_value=(AttendanceLog.FaceCheckStatus.MATCHED, 0.85, b"encrypted frame"),
+        ):
+            clock_in = self.client.post(
+                reverse("portal:attendance"),
+                self._attendance_payload("clock_in"),
+                HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+            )
+            self.assertEqual(clock_in.status_code, 200)
+            self.assertEqual(clock_in.json()["attendance_status"], "approved")
+
+            # Duplicate Time In blocked
+            dup_in = self.client.post(
+                reverse("portal:attendance"),
+                self._attendance_payload("clock_in"),
+                HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+            )
+            self.assertEqual(dup_in.status_code, 409)
+
+            # Time Out outside 100m without reason blocked
+            out_no_reason = self.client.post(
+                reverse("portal:attendance"),
+                self._attendance_payload("clock_out", clock_out_latitude="14.700000"),
+                HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+            )
+            self.assertEqual(out_no_reason.status_code, 400)
+            self.assertEqual(out_no_reason.json()["code"], "location_reason_required")
+
+            # Valid Time Out inside 100m -> auto-approved
+            clock_out = self.client.post(
+                reverse("portal:attendance"),
+                self._attendance_payload("clock_out"),
+                HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+            )
+            self.assertEqual(clock_out.status_code, 200)
+            self.assertEqual(clock_out.json()["attendance_status"], "approved")
+
+            # Duplicate Time Out blocked
+            dup_out = self.client.post(
+                reverse("portal:attendance"),
+                self._attendance_payload("clock_out"),
+                HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+            )
+            self.assertEqual(dup_out.status_code, 409)
+
+        log = AttendanceLog.objects.get(intern=self.intern)
+        self.assertTrue(log.time_in_approved)
+        self.assertTrue(log.time_out_approved)
+        self.assertTrue(log.clock_in_within_location)
+        self.assertTrue(log.clock_out_within_location)

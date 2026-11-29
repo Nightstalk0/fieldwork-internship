@@ -10,13 +10,21 @@ from reportlab.pdfgen import canvas
 from .models import AuditLog
 
 
-def haversine_distance_km(latitude_a, longitude_a, latitude_b, longitude_b):
-    earth_radius_km = 6371.0088
-    lat_a, lat_b = math.radians(float(latitude_a)), math.radians(float(latitude_b))
+EARTH_RADIUS_METERS = 6371008.8
+
+
+def haversine_distance_meters(latitude_a, longitude_a, latitude_b, longitude_b):
+    lat_a = math.radians(float(latitude_a))
+    lat_b = math.radians(float(latitude_b))
     delta_lat = lat_b - lat_a
     delta_lon = math.radians(float(longitude_b) - float(longitude_a))
     haversine = math.sin(delta_lat / 2) ** 2 + math.cos(lat_a) * math.cos(lat_b) * math.sin(delta_lon / 2) ** 2
-    return 2 * earth_radius_km * math.asin(math.sqrt(min(1, haversine)))
+    bounded = min(1.0, max(0.0, haversine))
+    return 2 * EARTH_RADIUS_METERS * math.atan2(math.sqrt(bounded), math.sqrt(1.0 - bounded))
+
+
+def haversine_distance_km(latitude_a, longitude_a, latitude_b, longitude_b):
+    return haversine_distance_meters(latitude_a, longitude_a, latitude_b, longitude_b) / 1000.0
 
 
 def audit(actor, action, instance, **details):

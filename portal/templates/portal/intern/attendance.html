@@ -18,14 +18,27 @@
     <a id="attendance-face-status" class="status status-risk" href="{% url 'portal:profile' %}">Face enrollment needed</a>
     {% endif %}
     {% if location_enrolled %}
-    <span id="attendance-geofence-status" class="status status-neutral">📍 {{ worksite_locations.0.name }} · {{ worksite_locations.0.radius_meters|default:100 }}m zone</span>
+    <span id="attendance-geofence-status" class="status status-neutral">📍 {{ primary_worksite.name }} · {{ primary_worksite.radius_meters|default:100 }}m zone</span>
     {% elif pending_worksite_request %}
-    <a id="attendance-geofence-status" class="status status-risk" href="{% url 'portal:profile' %}">Worksite awaiting admin approval</a>
+    <a id="attendance-geofence-status" class="status status-risk" href="{% url 'portal:intern_worksite_registration' %}">Worksite awaiting Admin approval</a>
     {% else %}
-    <a id="attendance-geofence-status" class="status status-risk" href="{% url 'portal:profile' %}">Register a worksite</a>
+    <a id="attendance-geofence-status" class="status status-risk" href="{% url 'portal:intern_worksite_registration' %}">Register a worksite</a>
     {% endif %}
     <span class="status status-neutral">💡 Look straight at the camera in good light</span>
   </div>
+  {% if location_enrolled %}
+  <div class="worksite-attendance-summary" aria-label="Assigned worksite details">
+    <p><strong>Assigned worksite:</strong> {% if assigned_company_name %}{{ assigned_company_name }} — {% endif %}{{ primary_worksite.name }}</p>
+    <p class="muted"><strong>Approved address:</strong> {{ primary_worksite.address }}</p>
+    <p class="muted">
+      <strong>Allowed radius:</strong> {{ primary_worksite.radius_meters|default:100 }} meters
+      · <strong>Distance:</strong> <span id="gps-distance-display">Waiting for GPS</span>
+      · <strong>GPS accuracy:</strong> <span id="gps-accuracy-display">Not checked yet</span>
+    </p>
+  </div>
+  {% else %}
+  <p class="status status-risk" id="no-approved-worksite-notice">No approved OJT worksite has been assigned yet. Please contact the Admin.</p>
+  {% endif %}
   <div class="clock-actions">
     <h2>{% if 'time_in' in pending_face_events %}Time in awaiting approval{% elif today_log.clock_in %}Shift in progress{% else %}{{ today|date:"l, F j" }} · Attendance{% endif %}</h2>
     <span id="camera-status" class="muted" aria-live="polite">Choose Time in or Time out to open the camera.</span>
@@ -49,6 +62,8 @@
       <p id="face-check-score" class="muted" hidden></p>
       <p id="location-check-result" aria-live="polite"></p>
       <div class="clock-actions">
+        <button class="button button-primary" id="retry-gps-check" type="button" hidden>Retry GPS</button>
+        <button class="button button-secondary" id="submit-location-exception" type="button" hidden>Submit with explanation</button>
         <button class="button button-secondary" id="retake-face" type="button">Try again now</button>
       </div>
     </section>
@@ -138,6 +153,10 @@
   const checkMessage = document.getElementById("face-check-message");
   const checkScore = document.getElementById("face-check-score");
   const locationCheckResult = document.getElementById("location-check-result");
+  const gpsDistanceDisplay = document.getElementById("gps-distance-display");
+  const gpsAccuracyDisplay = document.getElementById("gps-accuracy-display");
+  const retryGpsButton = document.getElementById("retry-gps-check");
+  const submitLocationExceptionButton = document.getElementById("submit-location-exception");
   const locationReasonDialog = document.getElementById("location-reason-dialog");
   const locationReasonForm = document.getElementById("location-reason-form");
   const locationReasonInput = document.getElementById("location-reason");
@@ -153,6 +172,7 @@
   let pendingLocationRequiresReason = true;
   let pendingLocationStatus = "unavailable";
   let pendingClosestWorksite = null;
+  let activeLocationWatchId = null;
   let attendanceSubmitting = false;
   let stopFaceDetection = null;
   let stableFaceFrames = 0;
@@ -280,8 +300,8 @@
     const haversine = Math.sin(deltaLatitude / 2) ** 2
       + Math.cos(latitudeRadians) * Math.cos(targetLatitudeRadians)
       * Math.sin(deltaLongitude / 2) ** 2;
-    const boundedHaversine = Math.min(1, haversine);
-    return 6371000 * 2 * Math.atan2(Math.sqrt(boundedHaversine), Math.sqrt(1 - boundedHaversine));
+    const boundedHaversine = Math.min(1, Math.max(0, haversine));
+    return 6371008.8 * 2 * Math.atan2(Math.sqrt(boundedHaversine), Math.sqrt(1 - boundedHaversine));
   };
 
   const findClosestWorksite = (latitude, longitude) => {
@@ -294,7 +314,13 @@
       .sort((left, right) => left.distance - right.distance)[0] || null;
   };
 
-  const setGeofenceStatus = (locationStatus, distance, radius, worksiteName) => {
+  const setGeofenceStatus = (locationStatus, distance, radius, worksiteName, accuracy = null) => {
+    if (gpsDistanceDisplay) {
+      gpsDistanceDisplay.textContent = Number.isFinite(distance) ? `${Math.round(distance)} m` : "Unavailable";
+    }
+    if (gpsAccuracyDisplay) {
+      gpsAccuracyDisplay.textContent = Number.isFinite(accuracy) ? `±${Math.round(accuracy)} m` : "Unavailable";
+    }
     if (!geofenceStatus) return;
     if (locationStatus === "inside") {
       geofenceStatus.className = "status status-good";
@@ -302,6 +328,11 @@
     } else if (locationStatus === "outside") {
       geofenceStatus.className = "status status-risk";
       geofenceStatus.textContent = `${Math.round(distance)}m from ${worksiteName} — Outside ${radius}m`;
+    } else if (locationStatus === "uncertain") {
+      geofenceStatus.className = "status";
+      geofenceStatus.textContent = Number.isFinite(distance)
+        ? `${Math.round(distance)}m from ${worksiteName} — GPS signal uncertain`
+        : "GPS signal uncertain";
     } else {
       geofenceStatus.className = "status status-neutral";
       geofenceStatus.textContent = "GPS location needs review";
@@ -707,38 +738,64 @@
       : `Face similarity: ${Number(result.similarity).toFixed(3)}.`;
     pendingLocationStatus = result.location_status || "unavailable";
     pendingLocationRequiresReason = faceVerified && result.location_requires_reason !== false;
-    if (result.distance_meters !== null && result.distance_meters !== undefined && pendingClosestWorksite) {
+    const authoritativeWorksiteName = result.worksite_name || pendingClosestWorksite?.worksite?.name || "Assigned worksite";
+    const authoritativeDistance = result.distance_meters !== null && result.distance_meters !== undefined
+      ? Number(result.distance_meters)
+      : null;
+    const authoritativeRadius = result.allowed_radius_meters !== null && result.allowed_radius_meters !== undefined
+      ? Number(result.allowed_radius_meters)
+      : 100;
+    const authoritativeAccuracy = result.accuracy_meters === null || result.accuracy_meters === undefined
+      ? null
+      : Number(result.accuracy_meters);
+
+    if (authoritativeDistance !== null) {
       setGeofenceStatus(
         pendingLocationStatus,
-        Number(result.distance_meters),
-        Number(result.allowed_radius_meters),
-        pendingClosestWorksite.worksite.name,
+        authoritativeDistance,
+        authoritativeRadius,
+        authoritativeWorksiteName,
+        authoritativeAccuracy,
       );
     } else if (pendingLocationStatus === "unavailable") {
-      setGeofenceStatus("unavailable");
+      setGeofenceStatus("unavailable", null, authoritativeRadius, authoritativeWorksiteName, authoritativeAccuracy);
     }
+    if (retryGpsButton) retryGpsButton.hidden = true;
+    if (submitLocationExceptionButton) submitLocationExceptionButton.hidden = true;
     locationCheckResult.className = pendingLocationRequiresReason ? "status" : "status status-good";
     if (!faceVerified) {
       locationCheckResult.className = "status status-risk";
       locationCheckResult.textContent = "A successful single-face match is required before attendance can be submitted.";
     } else if (pendingLocationRequiresReason) {
       checkResult.classList.add("face-check-location-warning");
-      const accuracy = result.accuracy_meters === null || result.accuracy_meters === undefined
-        ? null
-        : Number(result.accuracy_meters);
-      const locationText = pendingLocationStatus === "outside"
-        ? `Outside the allowed radius${result.distance_meters === null ? "" : ` (${Number(result.distance_meters).toFixed(0)} m away; allowed ${result.allowed_radius_meters} m)`}. A reason is required for supervisor review.`
-        : accuracy !== null && accuracy > maximumGpsAccuracyMeters
-        ? `GPS accuracy is ±${accuracy.toFixed(0)} m; ±${maximumGpsAccuracyMeters} m or better is required for automatic verification. A reason is required for supervisor review.`
-        : "GPS is unavailable or too imprecise. A reason is required for supervisor review.";
-      locationCheckResult.textContent = locationText;
+      const isUncertainOrPoorGps = (
+        pendingLocationStatus === "uncertain"
+        || (authoritativeAccuracy !== null && authoritativeAccuracy > maximumGpsAccuracyMeters)
+      );
+      if (isUncertainOrPoorGps) {
+        if (retryGpsButton) retryGpsButton.hidden = false;
+        if (submitLocationExceptionButton) submitLocationExceptionButton.hidden = false;
+      }
+      locationCheckResult.textContent = result.location_message || (
+        pendingLocationStatus === "outside"
+          ? "You appear to be outside the approved worksite radius. Please move closer to your assigned worksite."
+          : isUncertainOrPoorGps
+          ? "Your GPS signal is not accurate enough yet. Please wait a moment or retry."
+          : "We couldn't access your location. Please enable location permission in your browser and try again."
+      );
     } else {
-      locationCheckResult.textContent = pendingClosestWorksite
-        ? `${pendingClosestWorksite.worksite.name}: ${Math.round(pendingClosestWorksite.distance)}m away, within the ${pendingClosestWorksite.worksite.radius_meters}m zone.`
-        : "Within the assigned worksite radius.";
+      locationCheckResult.textContent = result.location_message
+        || `You are within the approved ${authoritativeRadius}-meter worksite radius. You can proceed with attendance.`;
     }
     captureActions.hidden = true;
     checkResult.hidden = false;
+  };
+
+  const stopLocationWatch = () => {
+    if (activeLocationWatchId !== null && navigator.geolocation?.clearWatch) {
+      navigator.geolocation.clearWatch(activeLocationWatchId);
+      activeLocationWatchId = null;
+    }
   };
 
   const captureLocationForPreview = () => new Promise((resolve) => {
@@ -748,39 +805,109 @@
     latitudeField.value = "";
     longitudeField.value = "";
     accuracyField.value = "";
+    stopLocationWatch();
     if (!navigator.geolocation) {
       pendingClosestWorksite = null;
       setGeofenceStatus("unavailable");
+      locationStatus.textContent = "We couldn't access your location. Please enable location permission in your browser and try again.";
       resolve(false);
       return;
     }
-    navigator.geolocation.getCurrentPosition((position) => {
-      const { latitude, longitude } = position.coords;
-      const accuracy = Number(position.coords.accuracy);
+
+    locationStatus.textContent = "Getting your current location. Please wait...";
+    let settled = false;
+    let bestReading = null;
+    let freshReadingsCount = 0;
+    const maxStaleAgeMs = 30000;
+    const settleDelayMs = 3500;
+    const hardTimeoutMs = 15000;
+
+    const finalize = (reading) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(settleTimer);
+      window.clearTimeout(hardTimer);
+      stopLocationWatch();
+      if (!reading) {
+        pendingClosestWorksite = null;
+        accuracyField.value = "";
+        setGeofenceStatus("unavailable");
+        locationStatus.textContent = "We couldn't access your location. Please enable location permission in your browser and try again.";
+        resolve(false);
+        return;
+      }
+      const { latitude, longitude, accuracy } = reading;
       latitudeField.value = latitude.toFixed(6);
       longitudeField.value = longitude.toFixed(6);
       accuracyField.value = Number.isFinite(accuracy) && accuracy > 0 ? accuracy.toFixed(1) : "";
       locationStatus.textContent = Number.isFinite(accuracy) && accuracy > maximumGpsAccuracyMeters
-        ? `GPS accuracy ±${accuracy.toFixed(0)} m exceeds the ±${maximumGpsAccuracyMeters} m threshold; this event will require review.`
-        : `GPS accuracy ±${Number.isFinite(accuracy) ? accuracy.toFixed(0) : "unknown"} m captured.`;
+        ? "Your GPS signal is not accurate enough yet. Please wait a moment or retry."
+        : "Your current location has been detected.";
       pendingClosestWorksite = findClosestWorksite(latitude, longitude);
       if (pendingClosestWorksite) {
+        const previewStatus = accuracy > maximumGpsAccuracyMeters
+          ? "unavailable"
+          : pendingClosestWorksite.distance <= pendingClosestWorksite.worksite.radius_meters
+          ? "inside"
+          : (pendingClosestWorksite.distance - accuracy) <= pendingClosestWorksite.worksite.radius_meters
+          ? "uncertain"
+          : "outside";
         setGeofenceStatus(
-          pendingClosestWorksite.distance <= pendingClosestWorksite.worksite.radius_meters ? "inside" : "outside",
+          previewStatus,
           pendingClosestWorksite.distance,
           pendingClosestWorksite.worksite.radius_meters,
           pendingClosestWorksite.worksite.name,
+          accuracy,
         );
       } else {
-        setGeofenceStatus("unavailable");
+        setGeofenceStatus("unavailable", null, 100, "Assigned worksite", accuracy);
       }
       resolve(true);
-    }, () => {
-      pendingClosestWorksite = null;
-      accuracyField.value = "";
-      setGeofenceStatus("unavailable");
-      resolve(false);
-    }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
+    };
+
+    const settleTimer = window.setTimeout(() => finalize(bestReading), settleDelayMs);
+    const hardTimer = window.setTimeout(() => finalize(bestReading), hardTimeoutMs);
+
+    const onPosition = (position) => {
+      if (settled) return;
+      const timestamp = Number(position.timestamp);
+      if (Number.isFinite(timestamp) && (Date.now() - timestamp) > maxStaleAgeMs) {
+        return;
+      }
+      const { latitude, longitude } = position.coords;
+      const accuracy = Number(position.coords.accuracy);
+      if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || !Number.isFinite(accuracy) || accuracy <= 0) {
+        return;
+      }
+      freshReadingsCount += 1;
+      const candidate = { latitude, longitude, accuracy };
+      if (!bestReading || accuracy < bestReading.accuracy) {
+        bestReading = candidate;
+      }
+      const closest = findClosestWorksite(latitude, longitude);
+      if (closest && accuracy <= maximumGpsAccuracyMeters && (closest.distance <= closest.worksite.radius_meters || (freshReadingsCount >= 2 && accuracy <= 20))) {
+        finalize(bestReading);
+      }
+    };
+
+    const onError = () => {
+      if (settled) return;
+      finalize(bestReading);
+    };
+
+    if (typeof navigator.geolocation.watchPosition === "function") {
+      activeLocationWatchId = navigator.geolocation.watchPosition(onPosition, onError, {
+        enableHighAccuracy: true,
+        timeout: hardTimeoutMs,
+        maximumAge: 0,
+      });
+    } else {
+      navigator.geolocation.getCurrentPosition(onPosition, onError, {
+        enableHighAccuracy: true,
+        timeout: hardTimeoutMs,
+        maximumAge: 0,
+      });
+    }
   });
 
   const checkCapturedFrame = async (faceImage) => {
@@ -856,13 +983,17 @@
         result.distance_meters = Number(result.distance_meters);
       }
       showCheckResult(result);
-      if (result.quality === "good" && pendingLocationRequiresReason) {
+      const isUncertainOrPoorGps = (
+        pendingLocationStatus === "uncertain"
+        || (result.accuracy_meters !== null && result.accuracy_meters !== undefined && Number(result.accuracy_meters) > maximumGpsAccuracyMeters)
+      );
+      if (result.quality === "good" && pendingLocationRequiresReason && !isUncertainOrPoorGps) {
         locationReasonInput.value = "";
         locationReasonDialog.showModal();
         locationReasonInput.focus();
-      } else if (result.quality === "good") {
+      } else if (result.quality === "good" && !pendingLocationRequiresReason) {
         submitAttendance(pendingFaceImage, pendingFaceVerificationToken);
-      } else {
+      } else if (result.quality !== "good") {
         setProgress("final", "Verification failed", "fail");
         setVerificationState("NOT_MATCHED", result.message || "Face verification did not match.", "fail");
         scheduleAutoRetake(1800);
@@ -1209,8 +1340,22 @@
     document.getElementById("retake-face").click();
   });
 
+  retryGpsButton?.addEventListener("click", () => {
+    if (!currentForm || !pendingFaceImage || attendanceSubmitting) return;
+    checkResult.hidden = true;
+    void checkCapturedFrame(pendingFaceImage);
+  });
+
+  submitLocationExceptionButton?.addEventListener("click", () => {
+    if (!currentForm || !pendingFaceImage || attendanceSubmitting) return;
+    locationReasonInput.value = "";
+    locationReasonDialog.showModal();
+    locationReasonInput.focus();
+  });
+
   document.getElementById("cancel-face-capture").addEventListener("click", () => {
     clearScheduledRetake();
+    stopLocationWatch();
     stopCamera();
     currentForm = null;
     pendingFaceImage = "";
@@ -1219,7 +1364,10 @@
     cameraStatus.textContent = "Capture cancelled. Click Time in or Time out to try again.";
   });
 
-  window.addEventListener("pagehide", stopCamera);
+  window.addEventListener("pagehide", () => {
+    stopLocationWatch();
+    stopCamera();
+  });
 </script>
 <script src="{% static 'js/face-detection-guide.js' %}"></script>
 {% endblock %}

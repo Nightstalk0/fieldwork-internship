@@ -702,3 +702,122 @@ class AccountFlowTests(TestCase):
         self.assertFalse(
             PasswordResetCode.objects.filter(email="smtp@example.test", used_at__isnull=True).exists()
         )
+
+    def test_company_registration_renders_cascading_psgc_dropdowns_in_order(self):
+        response = self.client.get(reverse("accounts:company_register"))
+        self.assertEqual(response.status_code, 200)
+        html = response.content.decode()
+        self.assertIn("data-psgc-cascade", html)
+        self.assertNotIn("maps.googleapis.com", html)
+        self.assertNotIn("libraries=places", html)
+        province_pos = html.index('name="province"')
+        city_pos = html.index('name="city_municipality"')
+        barangay_pos = html.index('name="barangay"')
+        self.assertLess(province_pos, city_pos)
+        self.assertLess(city_pos, barangay_pos)
+        self.assertIn('name="city_municipality" data-psgc-city="" aria-describedby="address-cascade-status" disabled', html)
+        self.assertIn('name="barangay" data-psgc-barangay="" aria-describedby="address-cascade-status" disabled', html)
+        self.assertContains(response, "Bulacan")
+        self.assertContains(response, "Metro Manila")
+
+    def test_psgc_location_endpoints_serve_local_bulacan_and_national_data(self):
+        provinces = self.client.get(reverse("accounts:location_provinces"))
+        self.assertEqual(provinces.status_code, 200)
+        province_list = provinces.json()["provinces"]
+        self.assertGreaterEqual(len(province_list), 80)
+        self.assertIn({"code": "031400000", "name": "Bulacan"}, province_list)
+
+        bulacan_cities = self.client.get(reverse("accounts:location_cities"), {"province": "031400000"})
+        self.assertEqual(bulacan_cities.status_code, 200)
+        city_names = [item["name"] for item in bulacan_cities.json()["cities"]]
+        self.assertIn("City of Malolos", city_names)
+        self.assertIn("Angat", city_names)
+        self.assertNotIn("City of Makati", city_names)
+
+        angat_barangays = self.client.get(reverse("accounts:location_barangays"), {"city": "031401000"})
+        self.assertEqual(angat_barangays.status_code, 200)
+        brgy_names = [item["name"] for item in angat_barangays.json()["barangays"]]
+        self.assertIn("Banaban", brgy_names)
+        self.assertNotIn("Cabadiangan", brgy_names)
+
+        self.assertEqual(self.client.get(reverse("accounts:location_cities")).status_code, 400)
+        self.assertEqual(self.client.get(reverse("accounts:location_cities"), {"province": "999999999"}).status_code, 400)
+        self.assertEqual(self.client.get(reverse("accounts:location_barangays"), {"city": "999999999"}).status_code, 400)
+
+    def test_company_registration_rejects_mismatched_location_hierarchy_and_preserves_choices(self):
+        base_payload = {
+            "username": "bulacan-company",
+            "company_name": "Bulacan Tech Corp",
+            "company_address": "88 MacArthur Highway",
+            "industry_type": "it",
+            "contact_person_name": "Maria Santos",
+            "contact_person_position": "HR Lead",
+            "official_email": "bulacan@example.test",
+            "contact_number": "09171234567",
+            "password1": "Safe-example-Password-927!",
+            "password2": "Safe-example-Password-927!",
+        }
+        wrong_city = self.client.post(reverse("accounts:company_register"), {
+            **base_payload,
+            "province": "031400000",
+            "city_municipality": "137602000",
+            "barangay": "137602024",
+        })
+        self.assertEqual(wrong_city.status_code, 200)
+        self.assertIn("city_municipality", wrong_city.context["form"].errors)
+        self.assertFalse(User.objects.filter(username="bulacan-company").exists())
+
+        wrong_barangay = self.client.post(reverse("accounts:company_register"), {
+            **base_payload,
+            "province": "031400000",
+            "city_municipality": "031401000",
+            "barangay": "137602024",
+        })
+        self.assertEqual(wrong_barangay.status_code, 200)
+        self.assertIn("barangay", wrong_barangay.context["form"].errors)
+        self.assertNotIn("disabled", wrong_barangay.context["form"].fields["city_municipality"].widget.attrs)
+        self.assertNotIn("disabled", wrong_barangay.context["form"].fields["barangay"].widget.attrs)
+        self.assertFalse(User.objects.filter(username="bulacan-company").exists())
+
+        valid = self.client.post(reverse("accounts:company_register"), {
+            **base_payload,
+            "province": "031400000",
+            "city_municipality": "031401000",
+            "barangay": "031401001",
+        })
+        self.assertRedirects(valid, reverse("accounts:login"))
+        profile = CompanyProfile.objects.get(company_name="Bulacan Tech Corp")
+        self.assertEqual(profile.province, "Bulacan")
+        self.assertEqual(profile.city_municipality, "Angat")
+        self.assertEqual(profile.barangay, "Banaban")
+        self.assertEqual(profile.province_code, "031400000")
+        self.assertEqual(profile.city_municipality_code, "031401000")
+        self.assertEqual(profile.barangay_code, "031401001")
+
+    def test_existing_legacy_company_profile_address_is_preserved_without_psgc_codes(self):
+        legacy_user = User.objects.create_user(
+            username="legacy-company",
+            email="legacy@example.test",
+            password="Safe-example-Password-927!",
+            role=User.Role.COMPANY,
+        )
+        profile = legacy_user.company_profile
+        profile.company_name = "Legacy Builders"
+        profile.company_address = "45 Heritage St"
+        profile.province = "Bulacan"
+        profile.city_municipality = "Malolos"
+        profile.barangay = "Mojon"
+        profile.industry_type = CompanyProfile.IndustryType.CORPORATE
+        profile.contact_person_name = "Juan Dela Cruz"
+        profile.contact_person_position = "Manager"
+        profile.official_email = "legacy@example.test"
+        profile.contact_number = "09171234567"
+        profile.save()
+
+        self.client.force_login(legacy_user)
+        page = self.client.get(reverse("portal:company_profile"))
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, "Barangay Mojon, Malolos, Bulacan")
+        profile.refresh_from_db()
+        self.assertEqual(profile.province_code, "")
+        self.assertEqual(profile.province, "Bulacan")
