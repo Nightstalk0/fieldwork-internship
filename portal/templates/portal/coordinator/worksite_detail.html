@@ -60,7 +60,7 @@
         <dt>Latitude &amp; Longitude</dt>
         <dd>{{ worksite.latitude }}, {{ worksite.longitude }}</dd>
         <dt>Geofence Radius</dt>
-        <dd>{{ worksite.radius_meters|default:100 }} meters</dd>
+        <dd>100 meters</dd>
         <dt>GPS Accuracy</dt>
         <dd>{% if worksite.reported_accuracy_meters %}±{{ worksite.reported_accuracy_meters }} meters{% else %}Not reported{% endif %}</dd>
         <dt>Submission Date</dt>
@@ -93,9 +93,8 @@
         </select>
       </label>
       {% endif %}
-      <label for="detail-radius-{{ worksite.pk }}">Approved geofence radius (m)</label>
-      <input id="detail-radius-{{ worksite.pk }}" name="radius_meters" type="number" min="10" max="5000" step="1" value="{{ worksite.radius_meters|default:100 }}" required>
-      <button class="button button-primary" type="submit" name="action" value="approve_worksite">Approve worksite</button>
+      <p class="muted">Official attendance geofence: 100 meters.</p>
+      <button class="button button-approve" type="submit" name="action" value="approve_worksite">Approve worksite</button>
     </form>
     <form method="post" class="stack-form">
       {% csrf_token %}
@@ -103,7 +102,7 @@
       <label for="detail-review-reason">Rejection or correction reason</label>
       <textarea id="detail-review-reason" name="review_reason" rows="3" maxlength="1000" required placeholder="Provide a clear reason or correction instructions"></textarea>
       <div class="capture-actions">
-        <button class="button button-secondary" type="submit" name="action" value="reject_worksite">Reject worksite</button>
+        <button class="button button-reject" type="submit" name="action" value="reject_worksite">Reject worksite</button>
         <button class="button button-secondary" type="submit" name="action" value="request_worksite_corrections">Request correction</button>
       </div>
     </form>

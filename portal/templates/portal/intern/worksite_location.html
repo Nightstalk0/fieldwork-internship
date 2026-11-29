@@ -10,14 +10,14 @@
       <p class="status status-good">Approved · Official attendance geofence</p>
       <p><strong>{% if worksite.application_id %}{{ worksite.application.posting.company.company_name }} · {% endif %}{{ worksite.name }}</strong></p>
       <p>{{ worksite.address }}</p>
-      <p class="muted">Approved location status: {{ worksite.get_approval_status_display }} · Official geofence radius: {{ worksite.radius_meters }} m</p>
+      <p class="muted">Approved location status: {{ worksite.get_approval_status_display }} · Official attendance geofence radius: 100 m</p>
       <p class="muted">Coordinates: {{ worksite.latitude }}, {{ worksite.longitude }}{% if worksite.reported_accuracy_meters %} · Reported setup accuracy: ±{{ worksite.reported_accuracy_meters }} m{% endif %}</p>
       <div
         class="worksite-map intern-approved-worksite-map"
         id="intern-approved-worksite-map-{{ forloop.counter }}"
         data-latitude="{{ worksite.latitude }}"
         data-longitude="{{ worksite.longitude }}"
-        data-radius="{{ worksite.radius_meters }}"
+        data-radius="100"
         aria-label="Read-only approved worksite map"
       ></div>
     </article>

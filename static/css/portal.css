@@ -328,6 +328,12 @@ h3 { font-weight: 700; }
 .button-secondary:hover { border-color: var(--primary); background: var(--surface-plum); }
 .button-small { min-height: 2.25rem; padding: 0 .75rem; color: var(--primary); border-color: var(--border-strong); background: var(--surface); font-size: .8125rem; }
 .button-small.button-primary { color: #fff; border-color: transparent; }
+.button-approve { color: #fff !important; border-color: #185b3e; background: #1f6b4b; box-shadow: 0 2px 6px rgba(31, 107, 75, .24); }
+.button-approve:hover:not(:disabled) { color: #fff; border-color: #12452f; background: #185b3e; }
+.button.button-approve:disabled { color: var(--muted) !important; border-color: var(--line); background: var(--surface-soft); box-shadow: none; }
+.button-reject { color: #8f302b; border-color: #d99b97; background: #fff; }
+.button-reject:hover:not(:disabled) { color: #762722; border-color: #b4413b; background: #fceceb; }
+.button-approve:focus-visible, .button-reject:focus-visible { outline: .2rem solid var(--accent); outline-offset: .15rem; }
 .button-block { width: 100%; }
 .button:disabled { color: var(--muted); border-color: var(--line); background: var(--surface-soft); cursor: not-allowed; transform: none; box-shadow: none; }
 .approval-requirement { display: block; max-width: 10rem; margin-top: .25rem; color: var(--muted); }
@@ -443,6 +449,7 @@ tbody tr:last-child td { border-bottom: 0; }
 }
 .status-good { color: var(--success); background: var(--success-bg); border-color: var(--success-border); }
 .status-risk { color: var(--danger); background: var(--danger-bg); border-color: var(--danger-border); }
+.status-warning { color: var(--warning); background: var(--warning-bg); border-color: var(--warning-border); }
 .status-neutral { color: var(--muted); background: var(--surface-soft); border-color: var(--border); }
 .quiet-count { color: var(--muted); font-size: .82rem; }
 
@@ -459,6 +466,8 @@ tbody tr:last-child td { border-bottom: 0; }
 .capture-item-head, .capture-item-meta, .capture-item-foot { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .625rem; }
 .capture-reason { margin: 0; padding: .45rem .625rem; border-left: .1875rem solid var(--accent); border-radius: .25rem; background: var(--surface); font-size: .85rem; }
 .capture-actions { display: flex; flex-wrap: wrap; gap: .45rem; margin-top: .2rem; }
+.capture-actions .button { flex: 0 1 auto; min-width: max-content; }
+.approval-actions-grid form { min-width: 0; }
 
 .approval-card { display: grid; gap: .875rem; }
 .approval-card + .approval-card { margin-top: .875rem; }
@@ -874,9 +883,11 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 }
 button:active, .button:active { transform: translateY(.0625rem); }
 .button:hover:not(:disabled) { box-shadow: 0 .25rem .75rem rgba(72, 38, 63, .16); transform: translateY(-1px); }
-.button.is-loading { position: relative; color: transparent; pointer-events: none; }
+.button.is-loading { position: relative; padding-left: 2.5rem; pointer-events: none; }
 .button.is-loading::after {
   position: absolute;
+  top: calc(50% - .5rem);
+  left: .9rem;
   width: 1rem;
   height: 1rem;
   border: .125rem solid currentColor;
@@ -887,6 +898,7 @@ button:active, .button:active { transform: translateY(.0625rem); }
   animation: button-spin .7s linear infinite;
 }
 .button-secondary.is-loading::after, .button-small.is-loading::after { color: var(--primary); }
+.button-approve.is-loading::after { color: #fff; }
 @keyframes button-spin { to { transform: rotate(360deg); } }
 input:hover, select:hover, textarea:hover { border-color: var(--border-strong); }
 input:focus, select:focus, textarea:focus { outline: .1875rem solid rgba(72, 38, 63, .12); outline-offset: 0; border-color: var(--primary); }
@@ -1147,6 +1159,9 @@ input:focus, select:focus, textarea:focus { outline: .1875rem solid rgba(72, 38,
   .page-shell { width: min(100% - 2rem, 52rem); padding-top: 1.5rem; }
   .is-company .page-shell { width: min(100% - 2rem, 52rem); }
   .page-heading { align-items: flex-start; flex-direction: column; gap: .875rem; }
+  .heading-actions, .panel-actions, .form-actions { width: 100%; display: flex; flex-wrap: wrap; gap: .5rem; }
+  .heading-actions .button, .panel-actions .button, .form-actions .button { flex: 1 1 100%; justify-content: center; }
+  .listing-top { flex-direction: column; align-items: flex-start; gap: .5rem; }
   .metric-grid { grid-template-columns: minmax(0, 1fr); }
   .content-grid { grid-template-columns: minmax(0, 1fr); }
   .report-history-filters { grid-template-columns: minmax(0, 1fr); }

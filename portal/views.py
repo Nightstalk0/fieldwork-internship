@@ -238,14 +238,49 @@ def dashboard(request):
 def intern_dashboard(request):
     intern = get_object_or_404(InternProfile, user=request.user)
     completed_hours = _approved_hours_by_intern([intern.pk]).get(intern.pk, 0)
+    remaining_hours = round(max(OJT_RENDERED_HOURS_CAP - completed_hours, 0), 2)
+    accepted_app = intern.applications.filter(
+        status=Application.Status.ACCEPTED,
+    ).select_related("posting__company").first()
+    active_worksite = _worksites_for_attendance(intern).first()
+    pending_worksite = intern.attendance_worksites.filter(
+        approval_status=WorksiteLocation.ApprovalStatus.PENDING,
+    ).first()
+    face_ctx = _intern_profile_context(intern)
+    if intern.placement_type == InternProfile.PlacementType.EXTERNAL:
+        placement_company = intern.external_host or "External placement (host not yet entered)"
+        placement_label = "External Placement"
+    elif accepted_app:
+        company = accepted_app.posting.company
+        placement_company = f"{company.company_name or company.organization} — {accepted_app.posting.title}"
+        placement_label = "Active Placement"
+    else:
+        placement_company = "No active company placement yet"
+        placement_label = "Pending Placement"
+
+    if active_worksite:
+        worksite_status_label = f"Approved · {active_worksite.name}"
+    elif pending_worksite:
+        worksite_status_label = "Pending Admin Approval"
+    else:
+        worksite_status_label = "Not Submitted"
+
     context = {
         "intern": intern,
         "recent_attendance": intern.attendance_logs.all()[:7],
         "recent_daily_reports": intern.daily_reports.all()[:4],
         "today": timezone.localdate(),
         "completed_hours": completed_hours,
+        "remaining_hours": remaining_hours,
         "completion_percent": round(completed_hours * 100 / OJT_RENDERED_HOURS_CAP, 1),
         "rendered_hours_cap": OJT_RENDERED_HOURS_CAP,
+        "placement_company": placement_company,
+        "placement_label": placement_label,
+        "worksite_status_label": worksite_status_label,
+        "worksite_approved": bool(active_worksite),
+        "face_status_label": face_ctx["face_status"],
+        "face_ready": bool(face_ctx["face_enrollment_current"]),
+        "application_count": intern.applications.count(),
     }
     return render(request, "portal/intern/dashboard.html", context)
 
@@ -599,17 +634,6 @@ def _handle_worksite_review_post(request, *, default_status_filter="all", detail
         "reject_worksite": WorksiteLocation.ApprovalStatus.REJECTED,
         "request_worksite_corrections": WorksiteLocation.ApprovalStatus.RESUBMISSION_REQUESTED,
     }[action]
-    approved_radius = None
-    if status == WorksiteLocation.ApprovalStatus.APPROVED:
-        radius_value = request.POST.get("radius_meters", "").strip()
-        if radius_value:
-            try:
-                approved_radius = int(radius_value)
-            except ValueError:
-                return HttpResponseBadRequest("The geofence radius must be a whole number of meters.")
-            if not 10 <= approved_radius <= 5000:
-                return HttpResponseBadRequest("The geofence radius must be between 10 and 5000 meters.")
-
     with transaction.atomic():
         worksite_query = WorksiteLocation.objects.select_for_update().filter(
             Q(intern__isnull=False) | Q(company__isnull=False),
@@ -673,8 +697,8 @@ def _handle_worksite_review_post(request, *, default_status_filter="all", detail
         worksite.reviewed_by = request.user
         worksite.reviewed_at = timezone.now()
         worksite.rejection_reason = review_reason if status != WorksiteLocation.ApprovalStatus.APPROVED else ""
-        if approved_radius is not None:
-            worksite.radius_meters = approved_radius
+        if status == WorksiteLocation.ApprovalStatus.APPROVED:
+            worksite.radius_meters = 100
         worksite.save(update_fields=(
             "approval_status",
             "is_active",
@@ -1304,25 +1328,62 @@ def _face_embedding_is_duplicate(intern, new_embedding):
 
 @role_required(User.Role.INTERN)
 def postings(request):
+    from ml_engine.predictors import Model3MatchPredictor
+
     intern = get_object_or_404(InternProfile, user=request.user)
+    my_applications = list(
+        intern.applications.select_related("posting__company").order_by("-submitted_at")
+    )
     if intern.placement_type == InternProfile.PlacementType.EXTERNAL:
         return render(request, "portal/intern/postings.html", {
             "postings": Posting.objects.none(),
-            "application_count": intern.applications.count(),
+            "my_applications": my_applications,
+            "application_count": len(my_applications),
             "external_placement": True,
+            "search": "",
+            "remote_only": False,
         })
-    applied_ids = intern.applications.values_list("posting_id", flat=True)
-    available = list(
-        Posting.objects.filter(status=Posting.Status.PUBLISHED)
-        .exclude(pk__in=applied_ids)
-        .select_related("company")
-    )
+    applied_ids = [app.posting_id for app in my_applications]
+    qs = Posting.objects.filter(status=Posting.Status.PUBLISHED).exclude(
+        pk__in=applied_ids,
+    ).select_related("company")
+    search = request.GET.get("q", "").strip()
+    if search:
+        qs = qs.filter(
+            Q(title__icontains=search)
+            | Q(description__icontains=search)
+            | Q(location__icontains=search)
+            | Q(company__company_name__icontains=search)
+            | Q(company__organization__icontains=search)
+        )
+    remote_only = request.GET.get("remote") == "1"
+    if remote_only:
+        qs = qs.filter(remote=True)
+
+    available = list(qs)
+    course_tokens = {
+        token.strip(".,()/").lower()
+        for token in (intern.course or "").split()
+        if len(token.strip(".,()/")) > 2 and token.strip(".,()/").lower() not in {"and", "for", "the", "with"}
+    }
+    predictor = Model3MatchPredictor() if course_tokens else None
+    has_accepted = any(app.status == Application.Status.ACCEPTED for app in my_applications)
     for posting in available:
         posting.apply_form = ApplicationSubmissionForm()
+        if predictor:
+            posting_text = f"{posting.title} {posting.description}".lower()
+            overlap = sum(1 for tok in course_tokens if tok in posting_text) / len(course_tokens)
+            posting.course_match_percent = round(predictor.predict(overlap, overlap, 1.0 if posting.remote else 0.7) * 100)
+        else:
+            posting.course_match_percent = None
     return render(request, "portal/intern/postings.html", {
         "postings": available,
-        "application_count": len(applied_ids),
+        "my_applications": my_applications,
+        "application_count": len(my_applications),
         "external_placement": False,
+        "has_accepted_placement": has_accepted,
+        "search": search,
+        "remote_only": remote_only,
     })
 
 
@@ -1352,6 +1413,9 @@ def apply_to_posting(request, posting_id):
     intern = get_object_or_404(InternProfile, user=request.user)
     if intern.placement_type == InternProfile.PlacementType.EXTERNAL:
         messages.error(request, "External placements work directly with the OJT coordinator and cannot apply to Fieldwork company opportunities.")
+        return redirect("portal:postings")
+    if intern.applications.filter(status=Application.Status.ACCEPTED).exists():
+        messages.info(request, "You already have an accepted internship placement.")
         return redirect("portal:postings")
     posting = get_object_or_404(Posting, pk=posting_id, status=Posting.Status.PUBLISHED)
     form = ApplicationSubmissionForm(request.POST, request.FILES)
@@ -1443,19 +1507,22 @@ def _worksites_for_attendance(intern):
         return locations.filter(
             intern=intern,
             application__in=accepted_applications,
-        ).order_by("-reviewed_at", "-created_at", "-pk")
+        ).order_by("-reviewed_at", "-created_at", "-pk")[:1]
     return locations.filter(
         company__isnull=True,
         intern=intern,
         application__isnull=True,
-    ).order_by("-reviewed_at", "-created_at", "-pk")
+    ).order_by("-reviewed_at", "-created_at", "-pk")[:1]
 
 
 def _attendance_location_status(worksites, latitude, longitude, accuracy_meters=None):
     if latitude is None or longitude is None:
         return AttendanceFaceCapture.LocationStatus.UNAVAILABLE, None, None
-    lat_val = float(latitude)
-    lon_val = float(longitude)
+    try:
+        lat_val = float(latitude)
+        lon_val = float(longitude)
+    except (TypeError, ValueError, OverflowError):
+        return AttendanceFaceCapture.LocationStatus.UNAVAILABLE, None, None
     if (
         not np.isfinite(lat_val)
         or not np.isfinite(lon_val)
@@ -1472,7 +1539,9 @@ def _attendance_location_status(worksites, latitude, longitude, accuracy_meters=
             worksite.latitude,
             worksite.longitude,
         )
-        allowed_radius_meters = worksite.radius_meters if worksite.radius_meters is not None else 100
+        # The attendance geofence is fixed at 100 m. Worksite submission accuracy
+        # and client supplied values are diagnostic only.
+        allowed_radius_meters = 100
         within_location = distance_meters <= allowed_radius_meters
         distances.append((distance_meters, allowed_radius_meters, within_location))
 
@@ -1484,18 +1553,8 @@ def _attendance_location_status(worksites, latitude, longitude, accuracy_meters=
         eligible_sites or distances,
         key=lambda entry: entry[0],
     )
-    accuracy_val = float(accuracy_meters) if accuracy_meters is not None else None
-    if (
-        accuracy_val is None
-        or not np.isfinite(accuracy_val)
-        or accuracy_val <= 0
-        or accuracy_val > settings.GPS_MAX_ACCURACY_METERS
-    ):
-        location_status = AttendanceFaceCapture.LocationStatus.UNAVAILABLE
-    elif within_location:
+    if within_location:
         location_status = AttendanceFaceCapture.LocationStatus.INSIDE
-    elif (distance_meters - accuracy_val) <= radius_meters:
-        location_status = AttendanceFaceCapture.LocationStatus.UNCERTAIN
     else:
         location_status = AttendanceFaceCapture.LocationStatus.OUTSIDE
     return location_status, round(distance_meters, 2), radius_meters
@@ -1504,16 +1563,10 @@ def _attendance_location_status(worksites, latitude, longitude, accuracy_meters=
 def _attendance_location_message(location_status, allowed_radius_meters, latitude, longitude, accuracy_meters):
     radius = allowed_radius_meters or 100
     if location_status == AttendanceFaceCapture.LocationStatus.INSIDE:
-        return f"You are within the approved {radius}-meter worksite radius. You can proceed with attendance."
+        return "You're within the approved worksite area. Location verified."
     if location_status == AttendanceFaceCapture.LocationStatus.OUTSIDE:
-        return "You appear to be outside the approved worksite radius. Please move closer to your assigned worksite."
-    if location_status == AttendanceFaceCapture.LocationStatus.UNCERTAIN:
-        return "Your GPS signal is not accurate enough yet. Please wait a moment or retry."
-    if latitude is not None and longitude is not None and (
-        accuracy_meters is None or float(accuracy_meters) > settings.GPS_MAX_ACCURACY_METERS
-    ):
-        return "Your GPS signal is not accurate enough yet. Please wait a moment or retry."
-    return "We couldn't access your location. Please enable location permission in your browser and try again."
+        return "You're outside the approved 100-meter worksite area. Move closer to your assigned worksite to continue."
+    return "Unable to access your location. Please enable location permission and try again."
 
 
 def _location_fields(action):
@@ -1534,6 +1587,15 @@ def _location_fields(action):
 
 def _distance_decimal(distance_meters):
     return Decimal(str(distance_meters)).quantize(Decimal("0.01")) if distance_meters is not None else None
+
+
+def _accuracy_decimal(accuracy_meters):
+    if accuracy_meters is None or accuracy_meters >= Decimal("1000000000"):
+        return None
+    try:
+        return accuracy_meters.quantize(Decimal("0.1"))
+    except InvalidOperation:
+        return None
 
 
 def _attendance_face_check(request, intern, *, retain_image=True):
@@ -1739,7 +1801,6 @@ def attendance_face_preview(request):
         "distance_meters": distance_meters,
         "allowed_radius_meters": allowed_radius_meters,
         "accuracy_meters": float(accuracy_meters) if accuracy_meters is not None else None,
-        "max_accuracy_meters": settings.GPS_MAX_ACCURACY_METERS,
         "location_requires_reason": location_status != AttendanceFaceCapture.LocationStatus.INSIDE,
     })
 
@@ -1903,14 +1964,12 @@ def attendance(request):
             longitude,
             accuracy_meters,
         )
-        location_reason = request.POST.get(f"{action}_location_reason", "").strip()[:1000]
-        requires_location_reason = location_status != AttendanceFaceCapture.LocationStatus.INSIDE
-        if requires_location_reason and len(location_reason) < 10:
+        if location_status != AttendanceFaceCapture.LocationStatus.INSIDE:
             return attendance_response(
-                "Your location is outside the assigned worksite radius or GPS is unavailable. "
-                "Provide an explanation of at least 10 characters to submit this attendance for supervisor review.",
-                code="location_reason_required",
+                _attendance_location_message(location_status, allowed_radius_meters, latitude, longitude, accuracy_meters),
+                code="location_not_verified",
             )
+        location_reason = ""
         event = AttendanceFaceCapture.Event.TIME_IN if action == "clock_in" else AttendanceFaceCapture.Event.TIME_OUT
         existing_log = AttendanceLog.objects.filter(intern=intern, work_date=today).first()
         if existing_log and existing_log.face_captures.filter(
@@ -2022,6 +2081,7 @@ def attendance(request):
                     captured_at=captured_at,
                     latitude=latitude,
                     longitude=longitude,
+                    accuracy_meters=_accuracy_decimal(accuracy_meters),
                     location_status=location_status,
                     distance_meters=_distance_decimal(distance_meters),
                     allowed_radius_meters=allowed_radius_meters,
@@ -2142,7 +2202,7 @@ def attendance(request):
                 "name": worksite.name,
                 "latitude": float(worksite.latitude),
                 "longitude": float(worksite.longitude),
-                "radius_meters": worksite.radius_meters or 100,
+                "radius_meters": 100,
             }
             for worksite in worksite_rows
         ],
@@ -2321,11 +2381,15 @@ def coordinator_daily_reports(request):
         "intern",
         "reviewer",
     ).filter(
-        status__in=(DailyReport.Status.SUBMITTED, DailyReport.Status.CHANGES_REQUESTED)
+        intern__in=_intern_profiles_base(),
+        status__in=(DailyReport.Status.SUBMITTED, DailyReport.Status.CHANGES_REQUESTED),
     ).order_by("work_date", "intern__user__last_name")
     return render(request, "portal/coordinator/daily_reports.html", {
         "reports": reports[:100],
-        "pending_count": DailyReport.objects.filter(status=DailyReport.Status.SUBMITTED).count(),
+        "pending_count": DailyReport.objects.filter(
+            intern__in=_intern_profiles_base(),
+            status=DailyReport.Status.SUBMITTED,
+        ).count(),
     })
 
 
@@ -2492,7 +2556,7 @@ def company_daily_reports(request):
 def admin_daily_reports(request):
     context = _daily_report_history_context(
         request,
-        DailyReport.objects.all(),
+        DailyReport.objects.filter(intern__in=_intern_profiles_base()),
         is_admin=True,
     )
     if isinstance(context, HttpResponse):
@@ -2515,7 +2579,7 @@ def accreditation(request):
 
 
 def accepted_company_interns(company):
-    return InternProfile.objects.filter(
+    return _intern_profiles_base().filter(
         placement_type=InternProfile.PlacementType.PLATFORM,
         applications__posting__company=company,
         applications__status=Application.Status.ACCEPTED,
@@ -3096,12 +3160,18 @@ def company_attendance_history(request):
 def company_dashboard(request):
     company = get_object_or_404(CompanyProfile, user=request.user)
     accepted_interns = accepted_company_interns(company)
+    pending_application_count = Application.objects.filter(
+        posting__company=company,
+        status__in=(Application.Status.SUBMITTED, Application.Status.REVIEWING),
+    ).count()
     return render(request, "portal/company/dashboard.html", {
         "company": company,
         "pending_dtr_count": pending_attendance_approval_count(company_attendance_logs(company)),
         "active_worksite_count": company.worksites.filter(is_active=True).count(),
         "accepted_intern_count": accepted_interns.count(),
         "daily_report_count": DailyReport.objects.filter(intern__in=accepted_interns).count(),
+        "pending_application_count": pending_application_count,
+        "published_posting_count": company.postings.filter(status=Posting.Status.PUBLISHED).count(),
     })
 
 
@@ -3474,14 +3544,26 @@ def application_decide(request, application_id, decision):
     }
     if decision not in decisions:
         return HttpResponseBadRequest("Invalid application decision.")
-    if application.status not in (Application.Status.SUBMITTED, Application.Status.REVIEWING):
-        messages.warning(request, "This application has already been reviewed.")
-        return redirect("portal:applicant_screening")
+    with transaction.atomic():
+        locked_app = get_object_or_404(
+            Application.objects.select_for_update().select_related("intern__user", "posting"),
+            pk=application_id,
+            posting__company=company,
+        )
+        if locked_app.status not in (Application.Status.SUBMITTED, Application.Status.REVIEWING):
+            messages.warning(request, "This application has already been reviewed.")
+            return redirect("portal:applicant_screening")
+        if decision == "accept" and Application.objects.filter(
+            intern=locked_app.intern,
+            status=Application.Status.ACCEPTED,
+        ).exclude(pk=locked_app.pk).exists():
+            messages.error(request, "This intern already has an accepted internship placement.")
+            return redirect("portal:applicant_screening")
 
-    application.status = decisions[decision]
-    application.save(update_fields=("status", "updated_at"))
-    audit(request.user, f"application.{application.status}", application)
-    messages.success(request, f"Application {application.get_status_display().lower()}.")
+        locked_app.status = decisions[decision]
+        locked_app.save(update_fields=("status", "updated_at"))
+        audit(request.user, f"application.{locked_app.status}", locked_app)
+    messages.success(request, f"Application {locked_app.get_status_display().lower()}.")
     return redirect("portal:applicant_screening")
 
 

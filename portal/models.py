@@ -650,6 +650,7 @@ class AttendanceFaceCapture(models.Model):
     captured_at = models.DateTimeField(default=timezone.now)
     latitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
     longitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+    accuracy_meters = models.DecimalField(max_digits=10, decimal_places=1, null=True, blank=True)
     location_status = models.CharField(
         max_length=12,
         choices=LocationStatus.choices,

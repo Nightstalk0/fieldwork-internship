@@ -216,7 +216,10 @@ class RegistrationForm(UserCreationForm):
 
     def clean_official_email(self):
         email = self.cleaned_data.get("official_email", "").strip().lower()
-        if email and User.objects.filter(email__iexact=email).exists():
+        if email and (
+            User.objects.filter(email__iexact=email).exists()
+            or CompanyProfile.objects.filter(official_email__iexact=email).exists()
+        ):
             raise forms.ValidationError("An account with this email address already exists.")
         return email
 

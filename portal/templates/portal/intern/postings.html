@@ -8,18 +8,69 @@
     <p class="muted">{{ application_count }} application{{ application_count|pluralize }} submitted.</p>
   </div>
 </div>
+{% if has_accepted_placement %}
+<p class="status status-good">You already have an accepted internship placement.</p>
+{% endif %}
+{% if not external_placement %}
+<section class="panel">
+  <form method="get" class="dtr-filter-form">
+    <div class="filter-field">
+      <label for="posting-search">Search opportunities, companies, or locations</label>
+      <input id="posting-search" type="search" name="q" value="{{ search }}" placeholder="e.g. IT, Manila, Operations">
+    </div>
+    <div class="filter-field">
+      <label for="posting-remote">Work setup</label>
+      <select id="posting-remote" name="remote">
+        <option value="">All setups</option>
+        <option value="1"{% if remote_only %} selected{% endif %}>Remote eligible only</option>
+      </select>
+    </div>
+    <div class="filter-actions">
+      <button class="button button-primary" type="submit">Search</button>
+      {% if search or remote_only %}<a class="button button-secondary" href="{% url 'portal:postings' %}">Clear</a>{% endif %}
+    </div>
+  </form>
+</section>
+{% endif %}
+{% if my_applications %}
+<section class="panel">
+  <div class="section-heading">
+    <h2>My applications &amp; placement</h2>
+    <span class="muted">{{ my_applications|length }} submitted</span>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Company</th><th>Opportunity</th><th>Submitted</th><th>Status</th></tr></thead>
+      <tbody>
+        {% for application in my_applications %}
+        <tr>
+          <td>{{ application.posting.company.company_name|default:application.posting.company.organization }}</td>
+          <td>{{ application.posting.title }}</td>
+          <td>{{ application.submitted_at|date:"M j, Y" }}</td>
+          <td><span class="status {% if application.status == 'accepted' %}status-good{% elif application.status == 'rejected' %}status-risk{% else %}status-neutral{% endif %}">{{ application.get_status_display }}</span></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
 <div class="listing-stack">
   {% for posting in postings %}
   <article class="listing">
     <div class="listing-top">
-      <div><p class="eyebrow">{{ posting.company.organization }}</p><h2>{{ posting.title }}</h2></div>
-      <span class="status">{{ posting.get_status_display }}</span>
+      <div><p class="eyebrow">{{ posting.company.company_name|default:posting.company.organization }} · {% if posting.company.verified %}Verified partner{% else %}Partner{% endif %}</p><h2>{{ posting.title }}</h2></div>
+      <div class="filter-actions">
+        {% if posting.course_match_percent != None %}<span class="status status-good">{{ posting.course_match_percent }}% course match</span>{% endif %}
+        <span class="status">{{ posting.get_status_display }}</span>
+      </div>
     </div>
     <p>{{ posting.description|linebreaksbr }}</p>
     <div class="listing-meta">
       <span>{{ posting.location }}{% if posting.remote %} · Remote eligible{% endif %}</span>
       <span>{{ posting.openings }} opening{{ posting.openings|pluralize }}</span>
     </div>
+    {% if not has_accepted_placement %}
     <form method="post" enctype="multipart/form-data" action="{% url 'portal:apply' posting.id %}" class="apply-form">
       {% csrf_token %}
       {{ posting.apply_form.non_field_errors }}
@@ -31,6 +82,9 @@
       {{ posting.apply_form.resume.errors }}
       <button class="button button-primary" type="submit">Apply</button>
     </form>
+    {% else %}
+    <p class="muted">You already have an accepted internship placement.</p>
+    {% endif %}
   </article>
   {% empty %}
   <section class="empty-state">

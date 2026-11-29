@@ -1,6 +1,7 @@
 import base64
 import tempfile
 from datetime import datetime, timedelta, timezone as datetime_timezone
+from decimal import Decimal
 from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -646,7 +647,7 @@ class PortalWorkflowTests(TestCase):
         self.assertEqual(inside_radius, 100)
         self.assertEqual(outside_status, AttendanceFaceCapture.LocationStatus.OUTSIDE)
         self.assertGreater(outside_distance, outside_radius)
-        self.assertEqual(poor_accuracy_status, AttendanceFaceCapture.LocationStatus.UNAVAILABLE)
+        self.assertEqual(poor_accuracy_status, AttendanceFaceCapture.LocationStatus.INSIDE)
 
     def test_external_intern_worksite_cannot_be_submitted_by_admin(self):
         self._complete_intern_details(external=True)
@@ -1072,14 +1073,14 @@ class PortalWorkflowTests(TestCase):
         previous.refresh_from_db()
         self.assertEqual(request.approval_status, WorksiteLocation.ApprovalStatus.APPROVED)
         self.assertTrue(request.is_active)
-        self.assertEqual(request.radius_meters, 150)
+        self.assertEqual(request.radius_meters, 100)
         self.assertEqual(previous.approval_status, WorksiteLocation.ApprovalStatus.APPROVED)
         self.assertFalse(previous.is_active)
         self.assertTrue(WorksiteLocation.objects.filter(pk=previous.pk).exists())
         self.client.force_login(self.intern_user)
         intern_profile = self.client.get(reverse("portal:intern_worksite_registration"))
         self.assertContains(intern_profile, "2 New Road")
-        self.assertContains(intern_profile, "Official geofence radius: 150 m")
+        self.assertContains(intern_profile, "Official attendance geofence radius: 100 m")
         self.assertNotContains(intern_profile, 'id="intern-worksite-request-form"')
 
         self.client.force_login(admin)
@@ -2023,7 +2024,7 @@ class PortalWorkflowTests(TestCase):
         self.assertRedirects(response, reverse("portal:attendance"))
         self.assertTrue(AttendanceLog.objects.filter(intern=self.intern).exists())
 
-    def test_outside_location_requires_reason_and_is_sent_for_supervisor_review(self):
+    def test_outside_location_is_rejected_even_with_an_explanation(self):
         self._complete_intern_profile()
         self._enroll_attendance_location()
         self.client.force_login(self.intern_user)
@@ -2045,45 +2046,20 @@ class PortalWorkflowTests(TestCase):
         self.assertRedirects(invalid_coordinates, reverse("portal:attendance"))
         self.assertFalse(AttendanceLog.objects.filter(intern=self.intern).exists())
 
-        with patch(
-            "portal.views._attendance_face_check",
-            return_value=(AttendanceLog.FaceCheckStatus.MATCHED, 0.82, b"encrypted frame"),
-        ):
-            flagged = self.client.post(
-                reverse("portal:attendance"),
-                self._attendance_payload(
-                    "clock_in",
-                    clock_in_latitude="14.700000",
-                    clock_in_location_reason="The office GPS signal was inaccurate today.",
-                ),
-            )
-
-        self.assertRedirects(flagged, reverse("portal:attendance"))
-        log = AttendanceLog.objects.get(intern=self.intern)
-        self.assertEqual(str(log.clock_in_latitude), "14.700000")
-        self.assertEqual(str(log.clock_in_longitude), "121.000000")
-        self.assertFalse(log.clock_in_within_location)
-        self.assertGreater(log.clock_in_distance_meters, log.clock_in_allowed_radius_meters)
-        self.assertEqual(log.clock_in_location_reason, "The office GPS signal was inaccurate today.")
-        self.assertFalse(log.time_in_approved)
-        capture = log.face_captures.get(event=AttendanceFaceCapture.Event.TIME_IN)
-        self.assertEqual(capture.location_status, AttendanceFaceCapture.LocationStatus.OUTSIDE)
-        self.assertEqual(capture.review_status, AttendanceFaceCapture.ReviewStatus.PENDING)
-        self.client.force_login(self.company_user)
-        self.assertContains(self.client.get(reverse("portal:company_dtr_queue")), "The office GPS signal was inaccurate today.")
-
-        coordinator = User.objects.create_user(username="location-approver", role=User.Role.COORDINATOR)
-        self.client.force_login(coordinator)
-        approved = self.client.post(
-            reverse("portal:review_attendance_face_capture", args=(capture.pk,)),
-            {"action": "approve"},
+        flagged = self.client.post(
+            reverse("portal:attendance"),
+            self._attendance_payload(
+                "clock_in",
+                clock_in_latitude="14.700000",
+                clock_in_location_reason="The office GPS signal was inaccurate today.",
+            ),
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
         )
-        self.assertRedirects(approved, reverse("portal:dtr_queue"))
-        log.refresh_from_db()
-        self.assertTrue(log.time_in_approved)
-        self.assertFalse(log.clock_in_within_location)
+        self.assertEqual(flagged.status_code, 400)
+        self.assertEqual(flagged.json()["code"], "location_not_verified")
+        self.assertFalse(AttendanceLog.objects.filter(intern=self.intern).exists())
 
-    def test_missing_gps_requires_reason_and_is_queued_as_location_exception(self):
+    def test_missing_gps_cannot_be_submitted_as_an_exception(self):
         self._complete_intern_profile()
         self._enroll_attendance_location()
         self.client.force_login(self.intern_user)
@@ -2099,29 +2075,17 @@ class PortalWorkflowTests(TestCase):
         self.assertRedirects(missing_reason, reverse("portal:attendance"))
         self.assertFalse(AttendanceLog.objects.filter(intern=self.intern).exists())
 
-        with patch(
-            "portal.views._attendance_face_check",
-            return_value=(AttendanceLog.FaceCheckStatus.MATCHED, 0.82, b"encrypted frame"),
-        ):
-            flagged = self.client.post(
-                reverse("portal:attendance"),
-                {
-                    "action": "clock_in",
-                    "clock_in_location_reason": "Browser location permission was denied.",
-                },
-            )
-
-        self.assertRedirects(flagged, reverse("portal:attendance"))
-        log = AttendanceLog.objects.get(intern=self.intern)
-        capture = log.face_captures.get(event=AttendanceFaceCapture.Event.TIME_IN)
-        self.assertIsNone(log.clock_in_latitude)
-        self.assertIsNone(log.clock_in_distance_meters)
-        self.assertFalse(log.clock_in_within_location)
-        self.assertEqual(capture.location_status, AttendanceFaceCapture.LocationStatus.UNAVAILABLE)
-        self.assertEqual(capture.location_reason, "Browser location permission was denied.")
-        self.assertFalse(log.time_in_approved)
-        self.assertIsNotNone(log.clock_in)
-        self.assertEqual(capture.review_status, AttendanceFaceCapture.ReviewStatus.PENDING)
+        flagged = self.client.post(
+            reverse("portal:attendance"),
+            {
+                "action": "clock_in",
+                "clock_in_location_reason": "Browser location permission was denied.",
+            },
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+        self.assertEqual(flagged.status_code, 400)
+        self.assertEqual(flagged.json()["code"], "location_not_verified")
+        self.assertFalse(AttendanceLog.objects.filter(intern=self.intern).exists())
 
     def test_attendance_face_preview_reports_location_state_and_reason_requirement(self):
         self._complete_intern_profile()
@@ -2161,37 +2125,30 @@ class PortalWorkflowTests(TestCase):
         self.assertEqual(outside.status_code, 200)
         self.assertEqual(outside.json()["location_status"], AttendanceFaceCapture.LocationStatus.OUTSIDE)
         self.assertTrue(outside.json()["location_requires_reason"])
-        self.assertEqual(inaccurate.json()["location_status"], AttendanceFaceCapture.LocationStatus.UNAVAILABLE)
-        self.assertTrue(inaccurate.json()["location_requires_reason"])
-        self.assertEqual(inaccurate.json()["max_accuracy_meters"], 30)
+        self.assertEqual(inaccurate.json()["location_status"], AttendanceFaceCapture.LocationStatus.INSIDE)
+        self.assertFalse(inaccurate.json()["location_requires_reason"])
 
-    def test_poor_attendance_gps_accuracy_cannot_auto_approve(self):
+    def test_poor_attendance_gps_accuracy_does_not_block_inside_location(self):
         self._complete_intern_profile()
         self._enroll_attendance_location()
         self.client.force_login(self.intern_user)
         attendance_url = reverse("portal:attendance")
         payload = self._attendance_payload("clock_in", clock_in_accuracy_meters="45")
 
-        rejected = self.client.post(attendance_url, payload)
-
-        self.assertRedirects(rejected, attendance_url)
-        self.assertFalse(AttendanceLog.objects.filter(intern=self.intern).exists())
-
         with patch(
             "portal.views._attendance_face_check",
             return_value=(AttendanceLog.FaceCheckStatus.MATCHED, 0.82, b"encrypted frame"),
         ):
-            submitted_for_review = self.client.post(attendance_url, {
-                **payload,
-                "clock_in_location_reason": "GPS accuracy was unstable at the site.",
-            })
+            accepted = self.client.post(attendance_url, payload, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
 
-        self.assertRedirects(submitted_for_review, attendance_url)
+        self.assertEqual(accepted.status_code, 200)
+        self.assertEqual(accepted.json()["attendance_status"], "approved")
         log = AttendanceLog.objects.get(intern=self.intern)
         capture = log.face_captures.get(event=AttendanceFaceCapture.Event.TIME_IN)
-        self.assertEqual(capture.location_status, AttendanceFaceCapture.LocationStatus.UNAVAILABLE)
-        self.assertEqual(capture.review_status, AttendanceFaceCapture.ReviewStatus.PENDING)
-        self.assertFalse(log.time_in_approved)
+        self.assertEqual(capture.location_status, AttendanceFaceCapture.LocationStatus.INSIDE)
+        self.assertEqual(capture.accuracy_meters, Decimal("45.0"))
+        self.assertEqual(capture.review_status, AttendanceFaceCapture.ReviewStatus.NOT_REQUIRED)
+        self.assertTrue(log.time_in_approved)
 
     @override_settings(FACE_CAPTURE_DIAGNOSTICS=False)
     def test_attendance_face_preview_classifies_capture_without_recording_attendance(self):
@@ -3085,7 +3042,7 @@ class PortalWorkflowTests(TestCase):
         )
 
     @override_settings(FACE_EMBEDDING_ENCRYPTION_KEY=Fernet.generate_key().decode("ascii"))
-    def test_company_can_review_location_exception_and_view_only_its_capture(self):
+    def test_outside_locations_are_rejected_and_capture_review_access_stays_scoped(self):
         from ml_engine.face_recognition import encrypt_face_capture
 
         Application.objects.create(
@@ -3096,31 +3053,38 @@ class PortalWorkflowTests(TestCase):
         self._complete_intern_profile()
         self._enroll_attendance_location()
         self.client.force_login(self.intern_user)
-        encrypted_image = encrypt_face_capture(b"test attendance jpeg")
         with patch(
             "portal.views._attendance_face_check",
-            return_value=(AttendanceLog.FaceCheckStatus.MATCHED, 0.81, encrypted_image),
+            return_value=(AttendanceLog.FaceCheckStatus.MATCHED, 0.81, b"unused"),
         ):
-            self.client.post(
+            response = self.client.post(
                 reverse("portal:attendance"),
                 self._attendance_payload(
                     "clock_in",
                     clock_in_latitude="14.700000",
                     clock_in_location_reason="The office GPS signal was inaccurate today.",
                 ),
+                HTTP_X_REQUESTED_WITH="XMLHttpRequest",
             )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["code"], "location_not_verified")
+        self.assertFalse(AttendanceLog.objects.filter(intern=self.intern).exists())
 
-        log = AttendanceLog.objects.get(intern=self.intern)
-        capture = log.face_captures.get()
-        self.assertFalse(log.time_in_approved)
+        # Legacy/manual review records remain reviewable and their images stay scoped.
+        image = encrypt_face_capture(b"test attendance jpeg")
+        log = AttendanceLog.objects.create(intern=self.intern, work_date=timezone.localdate())
+        capture = AttendanceFaceCapture.objects.create(
+            attendance_log=log,
+            event=AttendanceFaceCapture.Event.TIME_IN,
+            face_status=AttendanceLog.FaceCheckStatus.MATCHED,
+            encrypted_image=image,
+            location_status=AttendanceFaceCapture.LocationStatus.OUTSIDE,
+            review_status=AttendanceFaceCapture.ReviewStatus.PENDING,
+        )
         self.client.force_login(self.company_user)
         queue = self.client.get(reverse("portal:company_dtr_queue"))
         self.assertContains(queue, "Approve time in")
-        self.assertContains(queue, "Awaiting company/admin approval")
-
-        image_response = self.client.get(
-            reverse("portal:attendance_face_capture_image", args=(capture.pk,))
-        )
+        image_response = self.client.get(reverse("portal:attendance_face_capture_image", args=(capture.pk,)))
         self.assertEqual(image_response.status_code, 200)
         self.assertEqual(image_response.content, b"test attendance jpeg")
         self.assertEqual(image_response["Cache-Control"], "private, no-store")
@@ -3132,32 +3096,19 @@ class PortalWorkflowTests(TestCase):
             attendance_log=other_log,
             event=AttendanceFaceCapture.Event.TIME_IN,
             face_status=AttendanceLog.FaceCheckStatus.ERROR,
-            encrypted_image=encrypted_image,
+            encrypted_image=image,
         )
-        forbidden_image = self.client.get(
-            reverse("portal:attendance_face_capture_image", args=(other_capture.pk,))
+        self.assertEqual(
+            self.client.get(reverse("portal:attendance_face_capture_image", args=(other_capture.pk,))).status_code,
+            404,
         )
-        self.assertEqual(forbidden_image.status_code, 404)
 
-        reviewed = self.client.post(
-            reverse("portal:review_attendance_face_capture", args=(capture.pk,)),
-            {"action": "approve"},
-        )
+        reviewed = self.client.post(reverse("portal:review_attendance_face_capture", args=(capture.pk,)), {"action": "approve"})
         self.assertRedirects(reviewed, reverse("portal:company_dtr_queue"))
         log.refresh_from_db()
         capture.refresh_from_db()
-        self.assertEqual(log.clock_in, capture.captured_at)
         self.assertTrue(log.time_in_approved)
         self.assertEqual(capture.review_status, AttendanceFaceCapture.ReviewStatus.APPROVED)
-        coordinator = User.objects.create_user(username="capture-review-coordinator", role=User.Role.COORDINATOR)
-        self.client.force_login(coordinator)
-        coordinator_queue = self.client.get(reverse("portal:dtr_queue"))
-        self.assertContains(coordinator_queue, "View capture")
-        coordinator_image = self.client.get(
-            reverse("portal:attendance_face_capture_image", args=(capture.pk,))
-        )
-        self.assertEqual(coordinator_image.status_code, 200)
-        self.assertEqual(coordinator_image.content, b"test attendance jpeg")
 
     def test_expired_attendance_capture_image_is_deleted_by_retention_command(self):
         log = AttendanceLog.objects.create(intern=self.intern, work_date="2026-10-09")
@@ -4132,21 +4083,40 @@ class PortalWorkflowTests(TestCase):
         self.assertEqual(status_outside, AttendanceFaceCapture.LocationStatus.OUTSIDE)
         self.assertGreater(measured_out, 100.0)
 
-        # 105m with 30m GPS accuracy (105 - 30 = 75 <= 100): UNCERTAIN, not auto-approved
+        # Accuracy is diagnostic only: outside measured points remain outside.
         status_uncertain, measured_uncertain, _ = _attendance_location_status(
             [worksite],
             lat_at_meters(105),
             base_lon,
             30,
         )
-        self.assertEqual(status_uncertain, AttendanceFaceCapture.LocationStatus.UNCERTAIN)
+        self.assertEqual(status_uncertain, AttendanceFaceCapture.LocationStatus.OUTSIDE)
         self.assertGreater(measured_uncertain, 100.0)
 
-        # Poor accuracy (> 30m) or missing accuracy inside 100m: UNAVAILABLE, not auto-approved
-        status_poor, _, _ = _attendance_location_status([worksite], base_lat, base_lon, 45)
-        status_missing, _, _ = _attendance_location_status([worksite], base_lat, base_lon, None)
-        self.assertEqual(status_poor, AttendanceFaceCapture.LocationStatus.UNAVAILABLE)
-        self.assertEqual(status_missing, AttendanceFaceCapture.LocationStatus.UNAVAILABLE)
+        for distance_m in (101, 150, 300):
+            with self.subTest(outside_distance=distance_m):
+                status, measured, radius = _attendance_location_status(
+                    [worksite],
+                    lat_at_meters(distance_m),
+                    base_lon,
+                    5,
+                )
+                self.assertEqual(status, AttendanceFaceCapture.LocationStatus.OUTSIDE)
+                self.assertGreater(measured, radius)
+
+        # Poor or missing accuracy never blocks a valid inside coordinate.
+        for accuracy in (None, 35, 60):
+            with self.subTest(accuracy=accuracy):
+                status, measured, _ = _attendance_location_status([worksite], base_lat, base_lon, accuracy)
+                self.assertEqual(status, AttendanceFaceCapture.LocationStatus.INSIDE)
+                self.assertEqual(measured, 0)
+
+        for latitude, longitude in ((None, base_lon), ("NaN", base_lon), (91, base_lon), (base_lat, 181)):
+            with self.subTest(invalid_coordinates=(latitude, longitude)):
+                status, distance, radius = _attendance_location_status([worksite], latitude, longitude, 10)
+                self.assertEqual(status, AttendanceFaceCapture.LocationStatus.UNAVAILABLE)
+                self.assertIsNone(distance)
+                self.assertIsNone(radius)
 
     def test_time_in_and_time_out_geofence_validation_and_duplicate_guards(self):
         self._complete_intern_profile()
@@ -4190,7 +4160,7 @@ class PortalWorkflowTests(TestCase):
                 HTTP_X_REQUESTED_WITH="XMLHttpRequest",
             )
             self.assertEqual(out_no_reason.status_code, 400)
-            self.assertEqual(out_no_reason.json()["code"], "location_reason_required")
+            self.assertEqual(out_no_reason.json()["code"], "location_not_verified")
 
             # Valid Time Out inside 100m -> auto-approved
             clock_out = self.client.post(
@@ -4214,3 +4184,64 @@ class PortalWorkflowTests(TestCase):
         self.assertTrue(log.time_out_approved)
         self.assertTrue(log.clock_in_within_location)
         self.assertTrue(log.clock_out_within_location)
+
+    def test_intern_to_company_placement_guards_search_skill_match_and_navigation(self):
+        self.intern.course = "Computer Science"
+        self.intern.save(update_fields=("course",))
+
+        other_company_user = User.objects.create_user(
+            username="other-company",
+            password="Safe-example-Password-927!",
+            role=User.Role.COMPANY,
+        )
+        other_company = CompanyProfile.objects.get(user=other_company_user)
+        other_company.company_name = "Other Tech"
+        other_company.save()
+        other_posting = Posting.objects.create(
+            company=other_company,
+            title="Backend Intern",
+            description="Computer Science and backend API tasks",
+            location="Malolos, Bulacan",
+            status=Posting.Status.PUBLISHED,
+        )
+
+        # Intern browses, searches, sees course match, and applies to both postings before acceptance
+        self.client.force_login(self.intern_user)
+        dash = self.client.get(reverse("portal:intern_dashboard"))
+        self.assertContains(dash, reverse("portal:postings"))
+        self.assertContains(dash, "Pending Placement")
+
+        opp_page = self.client.get(reverse("portal:postings"), {"q": "Backend"})
+        self.assertContains(opp_page, "Backend Intern")
+        self.assertNotContains(opp_page, "Operations Intern")
+        self.assertContains(opp_page, "% course match")
+
+        self.client.post(reverse("portal:apply", args=(self.posting.pk,)), {"cover_letter": "Ready to join"})
+        self.client.post(reverse("portal:apply", args=(other_posting.pk,)), {"cover_letter": "Also interested"})
+        app_one = Application.objects.get(intern=self.intern, posting=self.posting)
+        app_two = Application.objects.get(intern=self.intern, posting=other_posting)
+
+        # Company 1 accepts app_one and sees updated Company sidebar/dashboard
+        self.client.force_login(self.company_user)
+        comp_dash = self.client.get(reverse("portal:company_dashboard"))
+        self.assertContains(comp_dash, reverse("portal:applicant_screening"))
+        self.assertContains(comp_dash, reverse("portal:posting_create"))
+        self.assertContains(comp_dash, reverse("portal:company_profile"))
+        self.client.post(reverse("portal:application_decide", args=(app_one.pk, "accept")))
+        app_one.refresh_from_db()
+        self.assertEqual(app_one.status, Application.Status.ACCEPTED)
+
+        # Company 2 cannot accept app_two because intern already has an accepted placement
+        self.client.force_login(other_company_user)
+        conflict = self.client.post(reverse("portal:application_decide", args=(app_two.pk, "accept")), follow=True)
+        self.assertContains(conflict, "already has an accepted internship placement")
+        app_two.refresh_from_db()
+        self.assertEqual(app_two.status, Application.Status.SUBMITTED)
+
+        # Intern sees Active Placement on dashboard and My applications on opportunities page
+        self.client.force_login(self.intern_user)
+        updated_dash = self.client.get(reverse("portal:intern_dashboard"))
+        self.assertContains(updated_dash, "Active Placement")
+        updated_opp = self.client.get(reverse("portal:postings"))
+        self.assertContains(updated_opp, "My applications &amp; placement")
+        self.assertContains(updated_opp, "You already have an accepted internship placement.")

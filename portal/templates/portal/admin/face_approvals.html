@@ -30,11 +30,11 @@
       <span class="muted">Submitted {{ item.submitted_at|date:"M j, Y H:i" }}</span>
     </div>
     <div class="approval-actions-grid">
-      <form method="post">{% csrf_token %}<input type="hidden" name="request_id" value="{{ item.pk }}"><button class="button button-primary" type="submit" name="action" value="approve_face_submission">Approve enrollment</button></form>
+      <form method="post">{% csrf_token %}<input type="hidden" name="request_id" value="{{ item.pk }}"><button class="button button-approve" type="submit" name="action" value="approve_face_submission">Approve enrollment</button></form>
       <form method="post" class="stack-form">{% csrf_token %}<input type="hidden" name="request_id" value="{{ item.pk }}">
         <label for="face-reject-reason-{{ item.pk }}">Reason for rejection</label>
         <textarea id="face-reject-reason-{{ item.pk }}" name="review_reason" rows="2" maxlength="1000" required></textarea>
-        <button class="button button-small button-secondary" type="submit" name="action" value="reject_face_submission">Reject</button>
+        <button class="button button-small button-reject" type="submit" name="action" value="reject_face_submission">Reject</button>
       </form>
       <form method="post" class="stack-form">{% csrf_token %}<input type="hidden" name="request_id" value="{{ item.pk }}">
         <label for="face-retake-reason-{{ item.pk }}">Retake instructions</label>
@@ -56,11 +56,11 @@
     </div>
     <p>{{ item.reason }}</p>
     <div class="approval-actions-grid">
-      <form method="post">{% csrf_token %}<input type="hidden" name="request_id" value="{{ item.pk }}"><button class="button button-primary" type="submit" name="action" value="approve_face_reset">Approve Reset</button></form>
+      <form method="post">{% csrf_token %}<input type="hidden" name="request_id" value="{{ item.pk }}"><button class="button button-approve" type="submit" name="action" value="approve_face_reset">Approve Reset</button></form>
       <form method="post" class="stack-form">{% csrf_token %}<input type="hidden" name="request_id" value="{{ item.pk }}">
         <label for="face-request-reason-{{ item.pk }}">Reason for rejection</label>
         <textarea id="face-request-reason-{{ item.pk }}" name="review_reason" rows="2" maxlength="1000" required></textarea>
-        <button class="button button-secondary" type="submit" name="action" value="reject_face_reset">Reject</button>
+        <button class="button button-reject" type="submit" name="action" value="reject_face_reset">Reject</button>
       </form>
     </div>
   </article>
