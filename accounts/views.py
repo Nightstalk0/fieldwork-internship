@@ -641,6 +641,7 @@ def _send_password_reset_code(user):
     attempt_id = secrets.token_hex(8)
     request_time = timezone.now().isoformat()
     provider = settings.EMAIL_PROVIDER or {
+        "accounts.email_backends.GoogleAppsScriptEmailBackend": "google_apps_script",
         "accounts.email_backends.ResendEmailBackend": "resend",
         "accounts.email_backends.BrevoEmailBackend": "brevo",
         "django.core.mail.backends.smtp.EmailBackend": "smtp",

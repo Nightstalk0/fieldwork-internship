@@ -153,6 +153,8 @@ LOGOUT_REDIRECT_URL = "accounts:login"
 DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL", "internship@example.com")
 EMAIL_PROVIDER = os.getenv("EMAIL_PROVIDER", "").strip().lower()
 RESEND_API_KEY = os.getenv("RESEND_API_KEY", "").strip()
+GOOGLE_APPS_SCRIPT_URL = os.getenv("GOOGLE_APPS_SCRIPT_URL", "").strip()
+GOOGLE_APPS_SCRIPT_SECRET = os.getenv("GOOGLE_APPS_SCRIPT_SECRET", "").strip()
 BREVO_API_KEY = os.getenv("BREVO_API_KEY", "").strip()
 EMAIL_HOST = os.getenv("EMAIL_HOST", "")
 try:
@@ -173,6 +175,8 @@ EMAIL_USE_TLS = (
 explicit_email_backend = os.getenv("EMAIL_BACKEND", "").strip()
 if explicit_email_backend:
     EMAIL_BACKEND = explicit_email_backend
+elif EMAIL_PROVIDER == "google_apps_script":
+    EMAIL_BACKEND = "accounts.email_backends.GoogleAppsScriptEmailBackend"
 elif EMAIL_PROVIDER == "resend" or (not EMAIL_PROVIDER and RESEND_API_KEY):
     EMAIL_BACKEND = "accounts.email_backends.ResendEmailBackend"
 elif EMAIL_PROVIDER == "brevo" or (not EMAIL_PROVIDER and BREVO_API_KEY):
@@ -184,7 +188,12 @@ elif DEBUG:
 else:
     EMAIL_BACKEND = "accounts.email_backends.ResendEmailBackend"
 EMAIL_DELIVERY_CONFIGURED = bool(
-    (EMAIL_BACKEND == "accounts.email_backends.ResendEmailBackend" and RESEND_API_KEY)
+    (
+        EMAIL_BACKEND == "accounts.email_backends.GoogleAppsScriptEmailBackend"
+        and GOOGLE_APPS_SCRIPT_URL
+        and GOOGLE_APPS_SCRIPT_SECRET
+    )
+    or (EMAIL_BACKEND == "accounts.email_backends.ResendEmailBackend" and RESEND_API_KEY)
     or (EMAIL_BACKEND == "accounts.email_backends.BrevoEmailBackend" and BREVO_API_KEY)
     or (EMAIL_BACKEND == "django.core.mail.backends.smtp.EmailBackend" and EMAIL_HOST)
 )

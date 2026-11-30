@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 import urllib.error
 
 from django.core import mail
-from django.core.mail import EmailMessage
+from django.core.mail import EmailMessage, EmailMultiAlternatives
 from django.core.mail.backends.locmem import EmailBackend as LocmemEmailBackend
 from django.http import HttpResponse
 from django.test import RequestFactory, TestCase, override_settings
@@ -17,13 +17,30 @@ from django.utils import timezone
 
 from portal.models import CompanyProfile, INSTITUTION_NAME, InternProfile
 
-from .email_backends import EmailDeliveryError, ResendEmailBackend, email_delivery_context
+from .email_backends import (
+    EmailDeliveryError,
+    GoogleAppsScriptEmailBackend,
+    ResendEmailBackend,
+    email_delivery_context,
+)
 from .middleware import RoleBasedRouteGuardMiddleware
 from .models import PasswordResetCode, PendingRegistration, User
 
 
 @override_settings(EMAIL_DELIVERY_CONFIGURED=True)
 class AccountFlowTests(TestCase):
+    GOOGLE_SCRIPT_URL = "https://script.google.com/macros/s/test-deployment-id/exec"
+    GOOGLE_SCRIPT_SECRET = "test-script-secret"
+
+    def _google_script_response(self, body=b'{"ok":true}', status=200):
+        response = MagicMock()
+        response.status = status
+        response.read.return_value = body
+        response_context = MagicMock()
+        response_context.__enter__.return_value = response
+        response_context.__exit__.return_value = False
+        return response_context
+
     def _register_intern(self, *, username="verify-intern", email="verify@example.test"):
         return self.client.post(reverse("accounts:register"), {
             "username": username,
@@ -344,6 +361,7 @@ class AccountFlowTests(TestCase):
         self.assertIn("provider_status=200", logs)
         self.assertIn("workflow_stage=password_recovery", logs)
         self.assertIn("attempt_id=safe-test-attempt", logs)
+        self.assertIn("configured_sender=no-reply@example.test", logs)
         self.assertNotIn("test-resend-key", logs)
         self.assertNotIn("recipient@example.test", logs)
         self.assertNotIn("123456", logs)
@@ -414,8 +432,53 @@ class AccountFlowTests(TestCase):
         self.assertIn("provider_status=422", logs)
         self.assertIn("validation_error", logs)
         self.assertIn("sender configuration rejected", logs)
+        self.assertIn("Sender rejected for [email]", logs)
         self.assertNotIn("sender@example.test", logs)
         self.assertNotIn("Recovery code 123456", logs)
+
+    @override_settings(
+        EMAIL_BACKEND="accounts.email_backends.ResendEmailBackend",
+        EMAIL_DELIVERY_CONFIGURED=True,
+        EMAIL_PROVIDER="resend",
+        RESEND_API_KEY="test-resend-key",
+        DEFAULT_FROM_EMAIL="onboarding@resend.dev",
+    )
+    def test_intern_registration_uses_configured_resend_backend_without_bypassing_verification(self):
+        response = MagicMock()
+        response.status = 200
+        response_context = MagicMock()
+        response_context.__enter__.return_value = response
+        response_context.__exit__.return_value = False
+
+        with patch("urllib.request.urlopen", return_value=response_context) as urlopen:
+            registration = self._register_intern(username="resend-register", email="resend-register@example.test")
+
+        self.assertRedirects(registration, reverse("accounts:verify_contact"))
+        self.assertTrue(PendingRegistration.objects.filter(username="resend-register").exists())
+        self.assertFalse(User.objects.filter(username="resend-register").exists())
+        payload = json.loads(urlopen.call_args.args[0].data.decode("utf-8"))
+        self.assertEqual(payload["from"], "onboarding@resend.dev")
+        self.assertEqual(payload["to"], ["resend-register@example.test"])
+
+    @override_settings(RESEND_API_KEY="test-resend-key")
+    def test_resend_http_backend_logs_rate_limit_and_malformed_error_responses_safely(self):
+        message = EmailMessage("Password reset", "Recovery code 123456", "from@example.test", ["to@example.test"])
+        for status, body, expected in (
+            (429, b'{"name":"rate_limit_exceeded","message":"Too many requests"}', "provider rate limited the request"),
+            (403, b"not-json", "provider returned an unreadable error response"),
+        ):
+            http_error = urllib.error.HTTPError(
+                "https://api.resend.com/emails", status, "Rejected", {}, BytesIO(body),
+            )
+            with self.subTest(status=status):
+                with self.assertLogs("accounts.email_backends", level="ERROR") as captured_logs:
+                    with patch("urllib.request.urlopen", side_effect=http_error):
+                        with self.assertRaises(EmailDeliveryError):
+                            ResendEmailBackend().send_messages([message])
+                logs = " ".join(captured_logs.output)
+                self.assertIn(f"provider_status={status}", logs)
+                self.assertIn(expected, logs)
+                self.assertNotIn("Recovery code 123456", logs)
 
     @override_settings(RESEND_API_KEY="test-resend-key")
     def test_resend_http_backend_logs_network_timeout_without_sensitive_details(self):
@@ -432,6 +495,160 @@ class AccountFlowTests(TestCase):
         self.assertIn("safe_detail=provider request timed out", logs)
         self.assertNotIn("Recovery code 123456", logs)
         self.assertNotIn("timed out", str(raised.exception.__cause__))
+
+    @override_settings(
+        EMAIL_BACKEND="accounts.email_backends.GoogleAppsScriptEmailBackend",
+        GOOGLE_APPS_SCRIPT_URL="https://script.google.com/macros/s/test-deployment-id/exec",
+        GOOGLE_APPS_SCRIPT_SECRET="test-script-secret",
+        DEFAULT_FROM_EMAIL="Fieldwork Internship Portal <fieldwork.internship.0@gmail.com>",
+        EMAIL_TIMEOUT=10,
+    )
+    def test_google_apps_script_backend_posts_expected_payload_and_requires_ok_true(self):
+        message = EmailMultiAlternatives(
+            "Complete registration",
+            "Your verification code is 123456",
+            "Fieldwork Internship Portal <fieldwork.internship.0@gmail.com>",
+            ["recipient@example.test"],
+        )
+        message.attach_alternative("<p>Your code is 123456</p>", "text/html")
+        backend = GoogleAppsScriptEmailBackend()
+        with self.assertLogs("accounts.email_backends", level="INFO") as captured_logs:
+            with patch("urllib.request.urlopen", return_value=self._google_script_response()) as urlopen:
+                self.assertEqual(backend.send_messages([message]), 1)
+
+        request = urlopen.call_args.args[0]
+        payload = json.loads(request.data.decode("utf-8"))
+        self.assertEqual(request.full_url, self.GOOGLE_SCRIPT_URL)
+        self.assertEqual(request.method, "POST")
+        self.assertEqual(request.get_header("Content-type"), "application/json")
+        self.assertEqual(payload, {
+            "secret": self.GOOGLE_SCRIPT_SECRET,
+            "to": "recipient@example.test",
+            "subject": "Complete registration",
+            "body": "Your verification code is 123456",
+            "htmlBody": "<p>Your code is 123456</p>",
+            "name": "Fieldwork Internship Portal",
+        })
+        logs = " ".join(captured_logs.output)
+        self.assertNotIn(self.GOOGLE_SCRIPT_SECRET, logs)
+        self.assertNotIn("recipient@example.test", logs)
+        self.assertNotIn("123456", logs)
+
+    @override_settings(
+        EMAIL_BACKEND="accounts.email_backends.GoogleAppsScriptEmailBackend",
+        GOOGLE_APPS_SCRIPT_URL="https://script.google.com/macros/s/test-deployment-id/exec",
+        GOOGLE_APPS_SCRIPT_SECRET="test-script-secret",
+        DEFAULT_FROM_EMAIL="Fieldwork Internship Portal <fieldwork.internship.0@gmail.com>",
+    )
+    def test_google_apps_script_registration_and_resend_use_same_verified_pending_flow(self):
+        accepted_response = self._google_script_response()
+        with patch("urllib.request.urlopen", return_value=accepted_response) as urlopen:
+            registration = self._register_intern(username="gas-register", email="gas-register@example.test")
+        self.assertRedirects(registration, reverse("accounts:verify_contact"))
+        pending = PendingRegistration.objects.get(username="gas-register")
+        self.assertFalse(User.objects.filter(username="gas-register").exists())
+        self.assertEqual(json.loads(urlopen.call_args.args[0].data.decode("utf-8"))["to"], "gas-register@example.test")
+
+        pending.last_sent_at = timezone.now() - timedelta(seconds=20)
+        pending.save(update_fields=("last_sent_at",))
+        with patch("urllib.request.urlopen", return_value=self._google_script_response()) as resend_urlopen:
+            resent = self.client.post(reverse("accounts:verify_contact"), {
+                "action": "resend", "email": pending.email,
+            })
+        self.assertRedirects(resent, reverse("accounts:verify_contact"))
+        self.assertEqual(resend_urlopen.call_count, 1)
+        pending.refresh_from_db()
+        self.assertEqual(pending.resend_count, 1)
+        self.assertFalse(User.objects.filter(username="gas-register").exists())
+
+    @override_settings(
+        EMAIL_BACKEND="accounts.email_backends.GoogleAppsScriptEmailBackend",
+        EMAIL_DELIVERY_CONFIGURED=True,
+        EMAIL_PROVIDER="google_apps_script",
+        GOOGLE_APPS_SCRIPT_URL="https://script.google.com/macros/s/test-deployment-id/exec",
+        GOOGLE_APPS_SCRIPT_SECRET="test-script-secret",
+        DEFAULT_FROM_EMAIL="Fieldwork Internship Portal <fieldwork.internship.0@gmail.com>",
+    )
+    def test_google_apps_script_forgot_password_uses_existing_recovery_workflow(self):
+        user = User.objects.create_user(
+            username="gas-recovery", email="gas-recovery@example.test", password="Initial-Password-927!",
+        )
+        with patch("urllib.request.urlopen", return_value=self._google_script_response()) as urlopen:
+            response = self.client.post(reverse("accounts:password_reset"), {"email": user.email}, follow=True)
+        self.assertContains(response, "If an active account matches that email")
+        self.assertEqual(urlopen.call_count, 1)
+        payload = json.loads(urlopen.call_args.args[0].data.decode("utf-8"))
+        self.assertEqual(payload["to"], user.email)
+        self.assertEqual(payload["name"], "Fieldwork Internship Portal")
+        self.assertTrue(PasswordResetCode.objects.filter(user=user, used_at__isnull=True).exists())
+
+    @override_settings(
+        GOOGLE_APPS_SCRIPT_URL="https://script.google.com/macros/s/test-deployment-id/exec",
+        GOOGLE_APPS_SCRIPT_SECRET="test-script-secret",
+        DEFAULT_FROM_EMAIL="fieldwork.internship.0@gmail.com",
+    )
+    def test_google_apps_script_backend_reports_missing_configuration_without_request(self):
+        message = EmailMessage("Subject", "Body", "sender@example.test", ["recipient@example.test"])
+        for overrides in (
+            {"GOOGLE_APPS_SCRIPT_URL": ""},
+            {"GOOGLE_APPS_SCRIPT_SECRET": ""},
+        ):
+            with self.subTest(overrides=overrides):
+                with override_settings(**overrides):
+                    with self.assertLogs("accounts.email_backends", level="ERROR") as captured_logs:
+                        with patch("urllib.request.urlopen") as urlopen:
+                            with self.assertRaises(EmailDeliveryError):
+                                GoogleAppsScriptEmailBackend().send_messages([message])
+                urlopen.assert_not_called()
+                self.assertIn("configured=False", " ".join(captured_logs.output))
+
+    @override_settings(
+        GOOGLE_APPS_SCRIPT_URL="https://script.google.com/macros/s/test-deployment-id/exec",
+        GOOGLE_APPS_SCRIPT_SECRET="test-script-secret",
+        DEFAULT_FROM_EMAIL="fieldwork.internship.0@gmail.com",
+    )
+    def test_google_apps_script_backend_treats_rejections_malformed_json_and_quota_as_failures(self):
+        message = EmailMessage("Subject", "Sensitive code 123456", "sender@example.test", ["recipient@example.test"])
+        scenarios = (
+            ("unauthorized", 401, b'{"name":"unauthorized","message":"invalid secret"}', "Google Apps Script authorization was rejected"),
+            ("http error", 500, b'{"message":"internal error"}', "Google Apps Script returned an HTTP error"),
+            ("malformed", 200, b"not-json", "invalid JSON response"),
+            ("quota", 200, b'{"ok":false,"message":"Daily quota exceeded"}', "quota is exhausted"),
+            ("not accepted", 200, b'{"ok":false}', "did not accept"),
+        )
+        for label, status, body, expected in scenarios:
+            with self.subTest(label=label):
+                if status >= 400:
+                    response = urllib.error.HTTPError(
+                        self.GOOGLE_SCRIPT_URL, status, "Rejected", {}, BytesIO(body),
+                    )
+                    patched = patch("urllib.request.urlopen", side_effect=response)
+                else:
+                    patched = patch("urllib.request.urlopen", return_value=self._google_script_response(body, status))
+                with self.assertLogs("accounts.email_backends", level="ERROR") as captured_logs:
+                    with patched:
+                        with self.assertRaises(EmailDeliveryError):
+                            GoogleAppsScriptEmailBackend().send_messages([message])
+                logs = " ".join(captured_logs.output)
+                self.assertIn(expected, logs)
+                self.assertNotIn("test-script-secret", logs)
+                self.assertNotIn("123456", logs)
+                self.assertNotIn("recipient@example.test", logs)
+
+    @override_settings(
+        GOOGLE_APPS_SCRIPT_URL="https://script.google.com/macros/s/test-deployment-id/exec",
+        GOOGLE_APPS_SCRIPT_SECRET="test-script-secret",
+        DEFAULT_FROM_EMAIL="fieldwork.internship.0@gmail.com",
+    )
+    def test_google_apps_script_backend_handles_timeout_without_retry(self):
+        message = EmailMessage("Subject", "Body", "sender@example.test", ["recipient@example.test"])
+        with self.assertLogs("accounts.email_backends", level="ERROR") as captured_logs:
+            with patch("urllib.request.urlopen", side_effect=socket.timeout("timed out")) as urlopen:
+                with self.assertRaises(EmailDeliveryError) as raised:
+                    GoogleAppsScriptEmailBackend().send_messages([message])
+        self.assertEqual(urlopen.call_count, 1)
+        self.assertEqual(raised.exception.safe_detail, "provider request timed out")
+        self.assertIn("provider_status=unavailable", " ".join(captured_logs.output))
 
     def test_coordinator_role_displays_as_admin_without_changing_its_stored_value(self):
         coordinator = User.objects.create_user(
