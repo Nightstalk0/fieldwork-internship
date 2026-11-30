@@ -22,20 +22,20 @@
 
 <section class="panel">
   <div class="section-heading"><h2>Recent company reviews</h2></div>
-  <div class="table-wrap">
-    <table>
+  <div class="table-wrap is-responsive-cards">
+    <table class="responsive-table">
       <thead><tr><th>Intern</th><th>Week</th><th>Average</th><th>Technical</th><th>Communication</th><th>Initiative</th><th>Reliability</th><th>Feedback</th></tr></thead>
       <tbody>
         {% for scorecard in scorecards %}
         <tr>
-          <td>{{ scorecard.intern.user.get_full_name|default:scorecard.intern.user.username }}</td>
-          <td>{{ scorecard.week_start|date:"M j, Y" }}</td>
-          <td>{{ scorecard.average }} / 5</td>
-          <td>{{ scorecard.technical }}</td>
-          <td>{{ scorecard.communication }}</td>
-          <td>{{ scorecard.initiative }}</td>
-          <td>{{ scorecard.reliability }}</td>
-          <td>{{ scorecard.feedback|default:"—"|truncatechars:70 }}</td>
+          <td data-label="Intern" class="is-full-row">{{ scorecard.intern.user.get_full_name|default:scorecard.intern.user.username }}</td>
+          <td data-label="Week">{{ scorecard.week_start|date:"M j, Y" }}</td>
+          <td data-label="Average">{{ scorecard.average }} / 5</td>
+          <td data-label="Technical">{{ scorecard.technical }}</td>
+          <td data-label="Communication">{{ scorecard.communication }}</td>
+          <td data-label="Initiative">{{ scorecard.initiative }}</td>
+          <td data-label="Reliability">{{ scorecard.reliability }}</td>
+          <td data-label="Feedback" class="is-full-row">{{ scorecard.feedback|default:"—"|truncatechars:70 }}</td>
         </tr>
         {% empty %}
         <tr><td colspan="8" class="muted">No company scorecards yet.</td></tr>

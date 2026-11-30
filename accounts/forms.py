@@ -4,7 +4,13 @@ from django.contrib.auth.forms import AuthenticationForm, UserCreationForm
 from django.core.exceptions import ValidationError
 from django.core.validators import RegexValidator
 
-from portal.models import CompanyProfile, InternProfile
+from portal.models import (
+    CompanyProfile,
+    INTERN_COURSE_PROGRAM,
+    InternProfile,
+    REGISTRATION_YEAR_LEVEL_CHOICES,
+    YEAR_SECTION_MAP,
+)
 
 from .locations import (
     get_barangays_for_city,
@@ -386,6 +392,35 @@ class CompanyRegistrationForm(RegistrationForm):
 
 
 class InternRegistrationForm(RegistrationForm):
+    course = forms.CharField(
+        max_length=180,
+        required=False,
+        disabled=True,
+        initial=INTERN_COURSE_PROGRAM,
+        label="Course / Program",
+    )
+    year_level = forms.TypedChoiceField(
+        choices=[("", "Select year level"), *REGISTRATION_YEAR_LEVEL_CHOICES],
+        coerce=int,
+        empty_value=None,
+        required=True,
+        label="Year Level",
+        error_messages={
+            "required": "Select your year level.",
+            "invalid_choice": "Only 3rd Year and 4th Year interns can register.",
+        },
+        widget=forms.Select(attrs={"data-year-level-select": ""}),
+    )
+    section = forms.ChoiceField(
+        choices=(),
+        required=True,
+        label="Section",
+        error_messages={
+            "required": "Select your section.",
+            "invalid_choice": "Select a valid section for the chosen year level.",
+        },
+        widget=forms.Select(attrs={"data-section-select": ""}),
+    )
     company_fields = (
         "company_name",
         "company_address",
@@ -416,6 +451,53 @@ class InternRegistrationForm(RegistrationForm):
         self.fields.pop("university")
         for field_name in self.company_fields:
             self.fields.pop(field_name)
+
+        self.fields["course"].initial = INTERN_COURSE_PROGRAM
+        self.fields["course"].widget.attrs.update({
+            "readonly": True,
+            "aria-readonly": "true",
+        })
+
+        raw_year = (
+            self.data.get("year_level") if self.is_bound else self.initial.get("year_level")
+        )
+        try:
+            selected_year = int(raw_year) if raw_year not in (None, "") else None
+        except (TypeError, ValueError):
+            selected_year = None
+
+        if selected_year in YEAR_SECTION_MAP:
+            self.fields["section"].choices = [
+                ("", "Select section"),
+                *((sec, sec) for sec in YEAR_SECTION_MAP[selected_year]),
+            ]
+            self.fields["section"].widget.attrs.pop("disabled", None)
+        else:
+            self.fields["section"].choices = [("", "Select your year level first.")]
+            self.fields["section"].widget.attrs["disabled"] = True
+
+    def clean_course(self):
+        return INTERN_COURSE_PROGRAM
+
+    def clean_year_level(self):
+        year_level = self.cleaned_data.get("year_level")
+        if year_level not in YEAR_SECTION_MAP:
+            raise forms.ValidationError("Only 3rd Year and 4th Year interns can register.")
+        return year_level
+
+    def clean(self):
+        cleaned_data = super().clean()
+        cleaned_data["course"] = INTERN_COURSE_PROGRAM
+        year_level = cleaned_data.get("year_level")
+        section = (cleaned_data.get("section") or "").strip()
+        if year_level in YEAR_SECTION_MAP:
+            allowed_sections = YEAR_SECTION_MAP[year_level]
+            if not section:
+                if "section" not in self.errors:
+                    self.add_error("section", "Select your section.")
+            elif section not in allowed_sections:
+                self.add_error("section", "Select a valid section for the chosen year level.")
+        return cleaned_data
 
     def clean_role(self):
         return User.Role.INTERN

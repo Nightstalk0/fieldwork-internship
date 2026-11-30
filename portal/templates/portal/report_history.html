@@ -31,18 +31,18 @@
     <h2>Daily Reports</h2>
     <span class="status status-neutral">{{ report_count }} daily report{{ report_count|pluralize }}</span>
   </div>
-  <div class="table-wrap">
-    <table class="report-history-table">
+  <div class="table-wrap is-responsive-cards">
+    <table class="report-history-table responsive-table">
       <thead><tr>{% if is_admin %}<th>Intern</th>{% endif %}<th>Date</th><th>Approved hours</th><th>Status</th><th>Tasks completed</th><th>Challenges</th></tr></thead>
       <tbody>
         {% for report in reports %}
         <tr>
-          {% if is_admin %}<td>{{ report.intern.user.get_full_name|default:report.intern.user.username }}{% if report.intern.student_id %}<br><span class="muted">{{ report.intern.student_id }}</span>{% endif %}</td>{% endif %}
-          <td>{{ report.work_date|date:"M j, Y" }}<br><span class="muted">Submitted {{ report.submitted_at|date:"H:i" }}</span></td>
-          <td>{% if report.hours_worked %}{{ report.hours_worked|floatformat:2 }}{% else %}—{% endif %}</td>
-          <td><span class="status {% if report.status == 'reviewed' %}status-good{% elif report.status == 'changes_requested' %}status-risk{% endif %}">{{ report.get_status_display }}</span></td>
-          <td>{{ report.accomplishments|linebreaksbr }}</td>
-          <td>{{ report.challenges|default:"—"|linebreaksbr }}</td>
+          {% if is_admin %}<td data-label="Intern" class="is-full-row">{{ report.intern.user.get_full_name|default:report.intern.user.username }}{% if report.intern.student_id %}<br><span class="muted">{{ report.intern.student_id }}</span>{% endif %}</td>{% endif %}
+          <td data-label="Date">{{ report.work_date|date:"M j, Y" }}<br><span class="muted">Submitted {{ report.submitted_at|date:"H:i" }}</span></td>
+          <td data-label="Approved hours">{% if report.hours_worked %}{{ report.hours_worked|floatformat:2 }}{% else %}—{% endif %}</td>
+          <td data-label="Status"><span class="status {% if report.status == 'reviewed' %}status-good{% elif report.status == 'changes_requested' %}status-risk{% endif %}">{{ report.get_status_display }}</span></td>
+          <td data-label="Tasks completed" class="is-full-row">{{ report.accomplishments|linebreaksbr }}</td>
+          <td data-label="Challenges" class="is-full-row">{{ report.challenges|default:"—"|linebreaksbr }}</td>
         </tr>
         {% empty %}<tr><td colspan="{% if is_admin %}6{% else %}5{% endif %}" class="empty-state-cell">No daily reports found for the selected filters.</td></tr>{% endfor %}
       </tbody>

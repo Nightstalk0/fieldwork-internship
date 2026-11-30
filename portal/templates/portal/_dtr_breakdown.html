@@ -42,20 +42,20 @@
       <span>Week {{ week.number }} · {{ week.start|date:"M j" }}–{{ week.end|date:"M j, Y" }}</span>
       <strong>{{ week.hours|floatformat:2 }} approved hours</strong>
     </summary>
-    <div class="table-wrap">
-      <table>
+    <div class="table-wrap is-responsive-cards">
+      <table class="responsive-table">
         <thead>
           <tr><th>Date / day</th><th>Academic period</th><th>Time in</th><th>Time out</th><th>Daily hours</th><th>Location</th><th>Approval</th></tr>
         </thead>
         <tbody>
           {% for log in week.logs %}
           <tr>
-            <td>{{ log.work_date|date:"M j, Y" }}<br><span class="muted">Day {{ log.week_day_number }} · {{ log.work_date|date:"l" }}</span></td>
-            <td>{% if log.academic_period %}{{ log.academic_period.display_label }}{% else %}<span class="muted">Unassigned</span>{% endif %}</td>
-            <td>{{ log.clock_in|date:"H:i"|default:"—" }}</td>
-            <td>{{ log.clock_out|date:"H:i"|default:"—" }}</td>
-            <td>{{ log.rendered_hours|floatformat:2 }}</td>
-            <td>
+            <td data-label="Date / day" class="is-full-row">{{ log.work_date|date:"M j, Y" }}<br><span class="muted">Day {{ log.week_day_number }} · {{ log.work_date|date:"l" }}</span></td>
+            <td data-label="Academic period">{% if log.academic_period %}{{ log.academic_period.display_label }}{% else %}<span class="muted">Unassigned</span>{% endif %}</td>
+            <td data-label="Time in">{{ log.clock_in|date:"H:i"|default:"—" }}</td>
+            <td data-label="Time out">{{ log.clock_out|date:"H:i"|default:"—" }}</td>
+            <td data-label="Daily hours">{{ log.rendered_hours|floatformat:2 }}</td>
+            <td data-label="Location" class="is-full-row">
               <div><strong>In:</strong>
                 {% if log.clock_in_within_location == True %}<span class="status status-good">Within radius</span>
                 {% elif log.clock_in_within_location == False %}<span class="status status-risk">Outside radius</span>
@@ -71,7 +71,7 @@
                 {% if log.clock_out_distance_meters != None %}<small>{{ log.clock_out_distance_meters|floatformat:0 }} m away{% if log.clock_out_allowed_radius_meters %} · {{ log.clock_out_allowed_radius_meters }} m allowed{% endif %}</small>{% endif %}
               </div>
             </td>
-            <td>
+            <td data-label="Approval" class="is-full-row">
               <div><strong>In:</strong>
                 {% if not log.clock_in %}<span class="status status-neutral">Not recorded</span>
                 {% elif log.time_in_approved %}<span class="status status-good">Approved</span>

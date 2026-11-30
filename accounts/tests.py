@@ -4,7 +4,7 @@ from django.http import HttpResponse
 from django.test import RequestFactory, TestCase
 from django.urls import reverse
 
-from portal.models import CompanyProfile, INSTITUTION_NAME, InternProfile
+from portal.models import CompanyProfile, INSTITUTION_NAME, INTERN_COURSE_PROGRAM, InternProfile
 
 from .middleware import RoleBasedRouteGuardMiddleware
 from .models import User
@@ -20,6 +20,7 @@ class AccountFlowTests(TestCase):
             "student_id": f"STU-{username}",
             "course": "Computer Science",
             "year_level": "3",
+            "section": "3-1",
             "placement_type": "platform",
             "password1": "Safe-example-Password-927!",
             "password2": "Safe-example-Password-927!",
@@ -36,7 +37,9 @@ class AccountFlowTests(TestCase):
         self.assertEqual(user.role, User.Role.INTERN)
         self.assertEqual(user.intern_profile.student_id, "STU-immediate-intern")
         self.assertEqual(user.intern_profile.university, INSTITUTION_NAME)
-        self.assertEqual(user.intern_profile.course, "Computer Science")
+        self.assertEqual(user.intern_profile.course, INTERN_COURSE_PROGRAM)
+        self.assertEqual(user.intern_profile.year_level, 3)
+        self.assertEqual(user.intern_profile.section, "3-1")
         self.assertTrue(self.client.login(username=user.username, password="Safe-example-Password-927!"))
 
     def test_company_registration_creates_active_account_without_bypassing_admin_approval(self):
@@ -308,10 +311,13 @@ class AccountFlowTests(TestCase):
         self.assertContains(response, 'aria-controls="id_password1"')
         self.assertContains(response, 'aria-controls="id_password2"')
         self.assertContains(response, '<select name="year_level"')
-        self.assertContains(response, '<option value="1">1st Year</option>')
-        self.assertContains(response, '<option value="2">2nd Year</option>')
+        self.assertNotContains(response, '<option value="1">1st Year</option>')
+        self.assertNotContains(response, '<option value="2">2nd Year</option>')
         self.assertContains(response, '<option value="3">3rd Year</option>')
         self.assertContains(response, '<option value="4">4th Year</option>')
+        self.assertContains(response, '<select name="section"')
+        self.assertContains(response, 'Select your year level first.')
+        self.assertContains(response, INTERN_COURSE_PROGRAM)
         self.assertEqual(response.content.count(b'data-password-icon'), 2)
         self.assertNotContains(response, "data-password-visible-icon")
         self.assertContains(response, "Passwords do not match.")
@@ -357,6 +363,7 @@ class AccountFlowTests(TestCase):
                 "university": "Different University",
                 "course": "Computer Science",
                 "year_level": "3",
+                "section": "3-2",
                 "placement_type": "platform",
                 "password1": "Safe-example-Password-927!",
                 "password2": "Safe-example-Password-927!",
@@ -369,8 +376,9 @@ class AccountFlowTests(TestCase):
         user = User.objects.get(username="new-intern")
         self.assertEqual(user.intern_profile.university, INSTITUTION_NAME)
         self.assertEqual(user.intern_profile.student_id, "STU-REG-001")
-        self.assertEqual(user.intern_profile.course, "Computer Science")
+        self.assertEqual(user.intern_profile.course, INTERN_COURSE_PROGRAM)
         self.assertEqual(user.intern_profile.year_level, 3)
+        self.assertEqual(user.intern_profile.section, "3-2")
         self.assertEqual(user.intern_profile.placement_type, "platform")
         self.assertIsNone(user.email_verified_at)
         self.assertTrue(user.is_active)
@@ -447,6 +455,7 @@ class AccountFlowTests(TestCase):
                 "university": "Example University",
                 "course": "Computer Science",
                 "year_level": "3",
+                "section": "3-1",
                 "placement_type": "platform",
                 "password1": "Safe-example-Password-927!",
                 "password2": "Safe-example-Password-927!",
@@ -470,6 +479,7 @@ class AccountFlowTests(TestCase):
                 "university": "Example University",
                 "course": "Computer Science",
                 "year_level": "3",
+                "section": "3-1",
                 "placement_type": "platform",
                 "password1": "Safe-example-Password-927!",
                 "password2": "Safe-example-Password-927!",
@@ -719,3 +729,133 @@ class AccountFlowTests(TestCase):
         profile.refresh_from_db()
         self.assertEqual(profile.province_code, "")
         self.assertEqual(profile.province, "Bulacan")
+
+    def test_intern_registration_validates_year_level_and_dependent_section_combinations(self):
+        base_payload = {
+            "first_name": "Juan",
+            "last_name": "Dela Cruz",
+            "student_id": "STU-SEC-001",
+            "course": "Manipulated Course",
+            "placement_type": "platform",
+            "password1": "Safe-example-Password-927!",
+            "password2": "Safe-example-Password-927!",
+        }
+
+        # Reject 1st Year and 2nd Year on new registration
+        for invalid_year in ("1", "2"):
+            resp = self.client.post(reverse("accounts:register"), {
+                **base_payload,
+                "username": f"invalid-yr-{invalid_year}",
+                "email": f"invalid-yr-{invalid_year}@example.test",
+                "year_level": invalid_year,
+                "section": "3-1",
+            })
+            self.assertEqual(resp.status_code, 200)
+            self.assertIn("year_level", resp.context["form"].errors)
+            self.assertFalse(User.objects.filter(username=f"invalid-yr-{invalid_year}").exists())
+
+        # Reject mismatched year_level and section, missing section, and manipulated section
+        invalid_combos = [
+            ("3", "4-1"),
+            ("3", "4-2"),
+            ("4", "3-1"),
+            ("4", "3-2"),
+            ("3", ""),
+            ("4", "5-1"),
+        ]
+        for idx, (year_val, sec_val) in enumerate(invalid_combos):
+            uname = f"mismatch-{idx}"
+            resp = self.client.post(reverse("accounts:register"), {
+                **base_payload,
+                "username": uname,
+                "email": f"{uname}@example.test",
+                "student_id": f"STU-MIS-{idx}",
+                "year_level": year_val,
+                "section": sec_val,
+            })
+            self.assertEqual(resp.status_code, 200)
+            self.assertIn("section", resp.context["form"].errors)
+            self.assertFalse(User.objects.filter(username=uname).exists())
+
+        # Accept all four valid combinations and force backend course assignment
+        valid_combos = [("3", "3-1"), ("3", "3-2"), ("4", "4-1"), ("4", "4-2")]
+        for idx, (year_val, sec_val) in enumerate(valid_combos):
+            uname = f"valid-sec-{idx}"
+            resp = self.client.post(reverse("accounts:register"), {
+                **base_payload,
+                "username": uname,
+                "email": f"{uname}@example.test",
+                "student_id": f"STU-VAL-{idx}",
+                "year_level": year_val,
+                "section": sec_val,
+            })
+            self.assertRedirects(resp, reverse("accounts:login"), fetch_redirect_response=False)
+            user = User.objects.get(username=uname)
+            self.assertEqual(user.intern_profile.year_level, int(year_val))
+            self.assertEqual(user.intern_profile.section, sec_val)
+            self.assertEqual(user.intern_profile.course, INTERN_COURSE_PROGRAM)
+
+    def test_historical_intern_records_with_1st_or_2nd_year_remain_accessible(self):
+        legacy_intern = User.objects.create_user(
+            username="legacy-1st-year",
+            email="legacy1@example.test",
+            password="Safe-example-Password-927!",
+        )
+        profile = legacy_intern.intern_profile
+        profile.year_level = InternProfile.YearLevel.FIRST_YEAR
+        profile.course = "Legacy BSIT"
+        profile.save(update_fields=("year_level", "course"))
+
+        self.client.force_login(legacy_intern)
+        resp = self.client.get(reverse("portal:profile"))
+        self.assertEqual(resp.status_code, 200)
+        profile.refresh_from_db()
+        self.assertEqual(profile.year_level, 1)
+        self.assertEqual(profile.course, "Legacy BSIT")
+
+    def test_mobile_navigation_is_role_scoped_and_accessible(self):
+        intern = User.objects.create_user(
+            username="nav-intern",
+            email="nav-intern@example.test",
+            password="Safe-example-Password-927!",
+            role=User.Role.INTERN,
+        )
+        self.client.force_login(intern)
+        intern_resp = self.client.get(reverse("portal:intern_dashboard"))
+        self.assertEqual(intern_resp.status_code, 200)
+        self.assertContains(intern_resp, 'class="menu-toggle"')
+        self.assertContains(intern_resp, 'class="drawer-close"')
+        self.assertContains(intern_resp, 'class="mobile-bottom-nav"')
+        self.assertContains(intern_resp, "Sign out")
+        self.assertNotContains(intern_resp, "Approval Center")
+        self.assertNotContains(intern_resp, "User Directory")
+
+        company = User.objects.create_user(
+            username="nav-company",
+            email="nav-company@example.test",
+            password="Safe-example-Password-927!",
+            role=User.Role.COMPANY,
+        )
+        self.client.force_login(company)
+        company_resp = self.client.get(reverse("portal:company_dashboard"))
+        self.assertEqual(company_resp.status_code, 200)
+        self.assertContains(company_resp, 'class="menu-toggle"')
+        self.assertContains(company_resp, 'class="drawer-close"')
+        self.assertContains(company_resp, "Company profile")
+        self.assertNotContains(company_resp, 'class="mobile-bottom-nav"')
+        self.assertNotContains(company_resp, "Approval Center")
+
+        coordinator = User.objects.create_user(
+            username="nav-admin",
+            email="nav-admin@example.test",
+            password="Safe-example-Password-927!",
+            role=User.Role.COORDINATOR,
+        )
+        self.client.force_login(coordinator)
+        admin_resp = self.client.get(reverse("portal:coordinator_dashboard"))
+        self.assertEqual(admin_resp.status_code, 200)
+        self.assertContains(admin_resp, 'class="menu-toggle"')
+        self.assertContains(admin_resp, 'class="drawer-close"')
+        self.assertContains(admin_resp, "Approval Center")
+        self.assertContains(admin_resp, "User Directory")
+        self.assertNotContains(admin_resp, 'class="mobile-bottom-nav"')

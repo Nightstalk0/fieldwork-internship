@@ -20,6 +20,15 @@ def face_capture_image_expiry():
 FACE_CONSENT_VERSION = "v2"
 OJT_RENDERED_HOURS_CAP = 486
 INSTITUTION_NAME = "Richwell Colleges, Incorporated"
+INTERN_COURSE_PROGRAM = "Bachelor of Science Major in Information System"
+REGISTRATION_YEAR_LEVEL_CHOICES = (
+    (3, "3rd Year"),
+    (4, "4th Year"),
+)
+YEAR_SECTION_MAP = {
+    3: ("3-1", "3-2"),
+    4: ("4-1", "4-2"),
+}
 
 
 class AttendanceLogQuerySet(models.QuerySet):
@@ -78,6 +87,7 @@ class InternProfile(models.Model):
         choices=YearLevel.choices,
         validators=[MinValueValidator(1), MaxValueValidator(4)],
     )
+    section = models.CharField(max_length=16, blank=True, default="")
     placement_type = models.CharField(
         max_length=12,
         choices=PlacementType.choices,

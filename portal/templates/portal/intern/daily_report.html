@@ -22,19 +22,19 @@
     <h2>Report history</h2>
     <span class="muted">{{ page_obj.paginator.count }} report{{ page_obj.paginator.count|pluralize }}</span>
   </div>
-  <div class="table-wrap">
-    <table>
+  <div class="table-wrap is-responsive-cards">
+    <table class="responsive-table">
       <thead><tr><th>Work date</th><th>Submitted</th><th>Approved hours</th><th>Status</th><th>Tasks completed</th><th>Challenges</th><th>Admin feedback</th></tr></thead>
       <tbody>
         {% for report in reports %}
         <tr>
-          <td>{{ report.work_date|date:"M j, Y" }}</td>
-          <td>{{ report.submitted_at|date:"M j, Y H:i" }}</td>
-          <td>{% if report.hours_worked %}{{ report.hours_worked|floatformat:2 }}{% else %}—{% endif %}</td>
-          <td><span class="status {% if report.status == 'reviewed' %}status-good{% elif report.status == 'changes_requested' %}status-risk{% endif %}">{{ report.get_status_display }}</span></td>
-          <td>{{ report.accomplishments|linebreaksbr }}</td>
-          <td>{{ report.challenges|default:"—"|linebreaksbr }}</td>
-          <td>{{ report.supervisor_feedback|default:"—"|linebreaksbr }}</td>
+          <td data-label="Work date">{{ report.work_date|date:"M j, Y" }}</td>
+          <td data-label="Submitted">{{ report.submitted_at|date:"M j, Y H:i" }}</td>
+          <td data-label="Approved hours">{% if report.hours_worked %}{{ report.hours_worked|floatformat:2 }}{% else %}—{% endif %}</td>
+          <td data-label="Status"><span class="status {% if report.status == 'reviewed' %}status-good{% elif report.status == 'changes_requested' %}status-risk{% endif %}">{{ report.get_status_display }}</span></td>
+          <td data-label="Tasks completed" class="is-full-row">{{ report.accomplishments|linebreaksbr }}</td>
+          <td data-label="Challenges" class="is-full-row">{{ report.challenges|default:"—"|linebreaksbr }}</td>
+          <td data-label="Admin feedback" class="is-full-row">{{ report.supervisor_feedback|default:"—"|linebreaksbr }}</td>
         </tr>
         {% empty %}<tr><td colspan="7" class="muted">No daily reports submitted yet.</td></tr>{% endfor %}
       </tbody>

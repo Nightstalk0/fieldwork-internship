@@ -14,36 +14,90 @@
   </div>
   <div class="auth-panel register-panel">
     <h2>Create intern account</h2>
-    <p class="muted">Intern accounts are registered under Richwell Colleges, Incorporated. Complete the form to create your account.</p>
+    <p class="muted">Intern accounts are registered under Richwell Colleges, Incorporated. Fields marked with <span class="required-mark" aria-hidden="true">*</span> are required.</p>
     <form method="post" class="stack-form register-form">
       {% csrf_token %}
       {{ form.non_field_errors }}
       {{ form.role }}
       {% if form.captcha %}<p>{{ form.captcha.label_tag }}{{ form.captcha }}{{ form.captcha.errors }}</p>{% endif %}
-      <div class="registration-grid">
-        {% for field in form %}
-        {% if field.name == "role" or field.name == "captcha" %}
-        {% elif field.name == "password1" or field.name == "password2" %}
-        <div class="registration-field" data-registration-field>
-          {{ field.label_tag }}
-          <span class="password-input-wrap">
-            {{ field }}
-            <button class="password-visibility-toggle" type="button" data-password-toggle aria-controls="{{ field.id_for_label }}" aria-label="Show password" aria-pressed="false" title="Show password">
-              <svg data-password-icon width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" focusable="false"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"></path><circle data-password-pupil cx="12" cy="12" r="3"></circle><path data-password-slash d="m3 3 18 18" hidden></path></svg>
-            </button>
-          </span>
-          <div data-password-server-errors="{{ field.name }}">{{ field.errors }}</div>
-          <span class="password-feedback" id="{{ field.name }}-feedback" data-{{ field.name }}-feedback aria-live="polite"></span>
-          {% if field.name == "password1" %}<span class="register-password-help">At least 8 characters; not numeric-only.</span>{% endif %}
+
+      <fieldset class="register-fieldset">
+        <legend>Academic &amp; Placement Details</legend>
+        <div class="registration-grid">
+          <p class="registration-field" data-registration-field>
+            <label for="{{ form.student_id.id_for_label }}">{{ form.student_id.label }} <span class="required-mark" aria-hidden="true">*</span></label>
+            {{ form.student_id }}{{ form.student_id.errors }}
+          </p>
+          <p class="registration-field" data-registration-field>
+            <label for="{{ form.placement_type.id_for_label }}">{{ form.placement_type.label }} <span class="required-mark" aria-hidden="true">*</span></label>
+            {{ form.placement_type }}{{ form.placement_type.errors }}
+          </p>
+          <p class="registration-field registration-full-width" data-registration-field>
+            <label for="{{ form.course.id_for_label }}">{{ form.course.label }}</label>
+            {{ form.course }}{{ form.course.errors }}
+            <span class="helptext">Automatically assigned for Richwell Colleges, Incorporated intern accounts.</span>
+          </p>
+          <p class="registration-field" data-registration-field>
+            <label for="{{ form.year_level.id_for_label }}">{{ form.year_level.label }} <span class="required-mark" aria-hidden="true">*</span></label>
+            {{ form.year_level }}{{ form.year_level.errors }}
+          </p>
+          <p class="registration-field" data-registration-field>
+            <label for="{{ form.section.id_for_label }}">{{ form.section.label }} <span class="required-mark" aria-hidden="true">*</span></label>
+            {{ form.section }}{{ form.section.errors }}
+          </p>
         </div>
-        {% else %}
-        <p class="registration-field" data-registration-field>
-          {{ field.label_tag }}{{ field }}{{ field.errors }}
-          {% if field.help_text %}<span class="helptext">{{ field.help_text|safe }}</span>{% endif %}
-        </p>
-        {% endif %}
-        {% endfor %}
-      </div>
+      </fieldset>
+
+      <fieldset class="register-fieldset">
+        <legend>Personal &amp; Account Credentials</legend>
+        <div class="registration-grid">
+          <p class="registration-field" data-registration-field>
+            <label for="{{ form.first_name.id_for_label }}">{{ form.first_name.label }} <span class="required-mark" aria-hidden="true">*</span></label>
+            {{ form.first_name }}{{ form.first_name.errors }}
+          </p>
+          <p class="registration-field" data-registration-field>
+            <label for="{{ form.last_name.id_for_label }}">{{ form.last_name.label }} <span class="required-mark" aria-hidden="true">*</span></label>
+            {{ form.last_name }}{{ form.last_name.errors }}
+          </p>
+          <p class="registration-field" data-registration-field>
+            <label for="{{ form.email.id_for_label }}">{{ form.email.label }} <span class="required-mark" aria-hidden="true">*</span></label>
+            {{ form.email }}{{ form.email.errors }}
+          </p>
+          <p class="registration-field" data-registration-field>
+            <label for="{{ form.phone.id_for_label }}">{{ form.phone.label }}</label>
+            {{ form.phone }}{{ form.phone.errors }}
+            <span class="helptext">Optional · e.g. 0917 123 4567</span>
+          </p>
+          <p class="registration-field registration-full-width" data-registration-field>
+            <label for="{{ form.username.id_for_label }}">{{ form.username.label }} <span class="required-mark" aria-hidden="true">*</span></label>
+            {{ form.username }}{{ form.username.errors }}
+            {% if form.username.help_text %}<span class="helptext">{{ form.username.help_text|safe }}</span>{% endif %}
+          </p>
+          <div class="registration-field" data-registration-field>
+            <label for="{{ form.password1.id_for_label }}">{{ form.password1.label }} <span class="required-mark" aria-hidden="true">*</span></label>
+            <span class="password-input-wrap">
+              {{ form.password1 }}
+              <button class="password-visibility-toggle" type="button" data-password-toggle aria-controls="{{ form.password1.id_for_label }}" aria-label="Show password" aria-pressed="false" title="Show password">
+                <svg data-password-icon width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" focusable="false"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"></path><circle data-password-pupil cx="12" cy="12" r="3"></circle><path data-password-slash d="m3 3 18 18" hidden></path></svg>
+              </button>
+            </span>
+            <div data-password-server-errors="password1">{{ form.password1.errors }}</div>
+            <span class="password-feedback" id="password1-feedback" data-password1-feedback aria-live="polite"></span>
+            <span class="register-password-help">At least 8 characters; not numeric-only.</span>
+          </div>
+          <div class="registration-field" data-registration-field>
+            <label for="{{ form.password2.id_for_label }}">{{ form.password2.label }} <span class="required-mark" aria-hidden="true">*</span></label>
+            <span class="password-input-wrap">
+              {{ form.password2 }}
+              <button class="password-visibility-toggle" type="button" data-password-toggle aria-controls="{{ form.password2.id_for_label }}" aria-label="Show password" aria-pressed="false" title="Show password">
+                <svg data-password-icon width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" focusable="false"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"></path><circle data-password-pupil cx="12" cy="12" r="3"></circle><path data-password-slash d="m3 3 18 18" hidden></path></svg>
+              </button>
+            </span>
+            <div data-password-server-errors="password2">{{ form.password2.errors }}</div>
+            <span class="password-feedback" id="password2-feedback" data-password2-feedback aria-live="polite"></span>
+          </div>
+        </div>
+      </fieldset>
       <button class="button button-primary button-block" type="submit">Create intern account</button>
     </form>
     <div class="auth-panel-footer">
@@ -52,4 +106,53 @@
     </div>
   </div>
 </section>
+{% endblock %}
+{% block scripts %}
+<script>
+  (() => {
+    const yearLevelSelect = document.querySelector("[data-year-level-select]");
+    const sectionSelect = document.querySelector("[data-section-select]");
+    if (!yearLevelSelect || !sectionSelect) return;
+
+    const YEAR_SECTIONS = {
+      "3": ["3-1", "3-2"],
+      "4": ["4-1", "4-2"],
+    };
+
+    const syncSections = (preserveCurrent) => {
+      const year = (yearLevelSelect.value || "").trim();
+      const allowed = YEAR_SECTIONS[year] || null;
+      const previousValue = preserveCurrent ? (sectionSelect.value || "").trim() : "";
+
+      sectionSelect.replaceChildren();
+      if (!allowed) {
+        const placeholder = document.createElement("option");
+        placeholder.value = "";
+        placeholder.textContent = "Select your year level first.";
+        sectionSelect.append(placeholder);
+        sectionSelect.value = "";
+        sectionSelect.disabled = true;
+        return;
+      }
+
+      const prompt = document.createElement("option");
+      prompt.value = "";
+      prompt.textContent = "Select section";
+      sectionSelect.append(prompt);
+
+      allowed.forEach((sec) => {
+        const opt = document.createElement("option");
+        opt.value = sec;
+        opt.textContent = sec;
+        sectionSelect.append(opt);
+      });
+
+      sectionSelect.disabled = false;
+      sectionSelect.value = allowed.includes(previousValue) ? previousValue : "";
+    };
+
+    yearLevelSelect.addEventListener("change", () => syncSections(false));
+    syncSections(true);
+  })();
+</script>
 {% endblock %}

@@ -38,16 +38,16 @@
     <h2>My applications &amp; placement</h2>
     <span class="muted">{{ my_applications|length }} submitted</span>
   </div>
-  <div class="table-wrap">
-    <table>
+  <div class="table-wrap is-responsive-cards">
+    <table class="responsive-table">
       <thead><tr><th>Company</th><th>Opportunity</th><th>Submitted</th><th>Status</th></tr></thead>
       <tbody>
         {% for application in my_applications %}
         <tr>
-          <td>{{ application.posting.company.company_name|default:application.posting.company.organization }}</td>
-          <td>{{ application.posting.title }}</td>
-          <td>{{ application.submitted_at|date:"M j, Y" }}</td>
-          <td><span class="status {% if application.status == 'accepted' %}status-good{% elif application.status == 'rejected' %}status-risk{% else %}status-neutral{% endif %}">{{ application.get_status_display }}</span></td>
+          <td data-label="Company">{{ application.posting.company.company_name|default:application.posting.company.organization }}</td>
+          <td data-label="Opportunity">{{ application.posting.title }}</td>
+          <td data-label="Submitted">{{ application.submitted_at|date:"M j, Y" }}</td>
+          <td data-label="Status"><span class="status {% if application.status == 'accepted' %}status-good{% elif application.status == 'rejected' %}status-risk{% else %}status-neutral{% endif %}">{{ application.get_status_display }}</span></td>
         </tr>
         {% endfor %}
       </tbody>

@@ -52,25 +52,25 @@
     <h2>Interns</h2>
     <span class="muted">{{ intern_page.paginator.count }} result{{ intern_page.paginator.count|pluralize }}</span>
   </div>
-  <div class="table-wrap">
-    <table>
+  <div class="table-wrap is-responsive-cards">
+    <table class="responsive-table">
       <thead>
         <tr><th>Intern</th><th>Student ID</th>{% if is_coordinator %}<th>Placement / company</th>{% endif %}<th>Approved hours</th><th>Completion</th><th>DTR</th></tr>
       </thead>
       <tbody>
         {% for intern in intern_page %}
         <tr>
-          <td>{{ intern.user.get_full_name|default:intern.user.username }}<br><span class="muted">{{ intern.user.username }}</span></td>
-          <td>{{ intern.student_id|default:"—" }}</td>
+          <td data-label="Intern" class="is-full-row">{{ intern.user.get_full_name|default:intern.user.username }}<br><span class="muted">{{ intern.user.username }}</span></td>
+          <td data-label="Student ID">{{ intern.student_id|default:"—" }}</td>
           {% if is_coordinator %}
-          <td>{% if intern.placement_type == 'external' %}External · {{ intern.external_host|default:"Host not set" }}{% else %}Internal{% for organization in intern.accepted_company_names %}<br>{{ organization }}{% empty %}<br><span class="muted">No accepted company</span>{% endfor %}{% endif %}</td>
+          <td data-label="Placement / company">{% if intern.placement_type == 'external' %}External · {{ intern.external_host|default:"Host not set" }}{% else %}Internal{% for organization in intern.accepted_company_names %}<br>{{ organization }}{% empty %}<br><span class="muted">No accepted company</span>{% endfor %}{% endif %}</td>
           {% endif %}
-          <td>{{ intern.approved_rendered_hours|floatformat:2 }} / {{ rendered_hours_cap }} h</td>
-          <td>
+          <td data-label="Approved hours">{{ intern.approved_rendered_hours|floatformat:2 }} / {{ rendered_hours_cap }} h</td>
+          <td data-label="Completion">
             <progress max="{{ rendered_hours_cap }}" value="{{ intern.approved_rendered_hours }}" aria-label="{{ intern.user.username }} OJT completion"></progress>
             {{ intern.completion_percent|floatformat:1 }}%
           </td>
-          <td><a class="button button-small button-secondary" href="{% url detail_url_name intern.pk %}">View DTR</a></td>
+          <td data-label="DTR"><a class="button button-small button-secondary" href="{% url detail_url_name intern.pk %}">View DTR</a></td>
         </tr>
         {% empty %}
         <tr><td colspan="{% if is_coordinator %}6{% else %}5{% endif %}" class="muted">No interns match these filters.</td></tr>

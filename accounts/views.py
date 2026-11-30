@@ -6,7 +6,7 @@ from django.http import JsonResponse
 from django.shortcuts import redirect, render
 from django.views.decorators.http import require_GET, require_POST
 
-from portal.models import CompanyProfile, INSTITUTION_NAME, InternProfile
+from portal.models import CompanyProfile, INSTITUTION_NAME, INTERN_COURSE_PROGRAM, InternProfile
 
 from .forms import CompanyRegistrationForm, InternRegistrationForm, LoginForm
 from .locations import (
@@ -34,10 +34,11 @@ def _update_registration_profile(user, cleaned_data):
         profile = InternProfile.objects.select_for_update().get(user=user)
         profile.student_id = cleaned_data["student_id"].strip()
         profile.university = INSTITUTION_NAME
-        profile.course = cleaned_data["course"]
+        profile.course = INTERN_COURSE_PROGRAM
         profile.year_level = cleaned_data["year_level"]
+        profile.section = cleaned_data["section"]
         profile.placement_type = cleaned_data["placement_type"]
-        profile.save(update_fields=("student_id", "university", "course", "year_level", "placement_type"))
+        profile.save(update_fields=("student_id", "university", "course", "year_level", "section", "placement_type"))
         return
 
     if user.role == User.Role.COMPANY:

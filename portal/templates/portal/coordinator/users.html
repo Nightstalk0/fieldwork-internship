@@ -114,8 +114,8 @@
   </div>
 
   {% if selected_category == 'intern' %}
-  <div class="table-wrap">
-    <table>
+  <div class="table-wrap is-responsive-cards">
+    <table class="responsive-table">
       <thead>
         <tr>
           <th>Intern</th>
@@ -129,28 +129,28 @@
       <tbody>
         {% for user in users_page %}
         <tr>
-          <td>
+          <td data-label="Intern" class="is-full-row">
             <strong>{{ user.get_full_name|default:user.username }}</strong><br>
             <span class="muted">{{ user.email|default:"No email" }}</span>
             {% if user.directory_intern and user.directory_intern.student_id %}<br><small class="muted">ID: {{ user.directory_intern.student_id }}</small>{% endif %}
             <br><small class="muted">Registered {{ user.date_joined|date:"M j, Y" }}</small>
           </td>
-          <td>
+          <td data-label="Course &amp; year">
             <strong>{{ user.directory_course }}</strong><br>
-            <span class="muted">{{ user.directory_year_level }}</span>
+            <span class="muted">{{ user.directory_year_level }}{% if user.directory_intern and user.directory_intern.section %} · Section {{ user.directory_intern.section }}{% endif %}</span>
           </td>
-          <td>
+          <td data-label="Placement / company">
             <span class="status status-neutral">{{ user.directory_placement }}</span><br>
             <span>{{ user.directory_company_name }}</span>
           </td>
-          <td>
+          <td data-label="Account &amp; face status">
             {% if user.is_active %}<span class="status status-good">Active</span>{% else %}<span class="status status-risk">Inactive</span>{% endif %}
             <br>
             {% if user.directory_intern %}
               {% if user.directory_face_enrolled %}<span class="status status-good">Face enrolled</span>{% else %}<span class="status status-neutral">Face not enrolled</span>{% endif %}
             {% endif %}
           </td>
-          <td>
+          <td data-label="OJT hours" class="is-full-row">
             {% if user.directory_intern %}
               <div class="directory-ojt-hours">
                 <span><strong>Completed:</strong> {{ user.directory_completed_hours|floatformat:2 }} h</span>
@@ -160,7 +160,7 @@
               </div>
             {% else %}<span class="muted">—</span>{% endif %}
           </td>
-          <td>
+          <td data-label="Actions" class="is-full-row">
             {% if user.directory_intern %}
             <div class="directory-actions">
               <a class="button button-small button-secondary" href="{% url 'portal:coordinator_dtr_detail' user.directory_intern.pk %}">View DTR</a>
@@ -189,8 +189,8 @@
     </table>
   </div>
   {% else %}
-  <div class="table-wrap">
-    <table>
+  <div class="table-wrap is-responsive-cards">
+    <table class="responsive-table">
       <thead>
         <tr>
           <th>Company</th>
@@ -204,25 +204,25 @@
       <tbody>
         {% for user in users_page %}
         <tr>
-          <td>
+          <td data-label="Company" class="is-full-row">
             <strong>{{ user.directory_company_name }}</strong>
             {% if user.directory_industry %}<br><small class="muted">{{ user.directory_industry }}</small>{% endif %}
           </td>
-          <td>
+          <td data-label="Representative">
             <strong>{{ user.directory_representative }}</strong>
             {% if user.directory_representative_position %}<br><small class="muted">{{ user.directory_representative_position }}</small>{% endif %}
           </td>
-          <td>
+          <td data-label="Email &amp; contact">
             <span>{{ user.directory_email }}</span><br>
             <small class="muted">{{ user.directory_contact_number }}</small>
           </td>
-          <td class="directory-address-cell">{{ user.directory_business_address }}</td>
-          <td>
+          <td data-label="Business address" class="directory-address-cell is-full-row">{{ user.directory_business_address }}</td>
+          <td data-label="Account status">
             {% if user.is_active %}<span class="status status-good">Active</span>{% else %}<span class="status status-risk">Inactive</span>{% endif %}
             <br>
             {% if user.directory_verified %}<span class="status status-good">Verified</span>{% else %}<span class="status status-neutral">Unverified</span>{% endif %}
           </td>
-          <td>{{ user.date_joined|date:"M j, Y" }}</td>
+          <td data-label="Registered">{{ user.date_joined|date:"M j, Y" }}</td>
         </tr>
         {% empty %}
         <tr><td colspan="6" class="muted">No company accounts match these filters.</td></tr>
