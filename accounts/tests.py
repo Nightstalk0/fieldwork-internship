@@ -1,11 +1,15 @@
 from datetime import timedelta
+from io import BytesIO
 import json
 import re
+import socket
 from smtplib import SMTPException
 from unittest.mock import MagicMock, patch
+import urllib.error
 
 from django.core import mail
 from django.core.mail import EmailMessage
+from django.core.mail.backends.locmem import EmailBackend as LocmemEmailBackend
 from django.http import HttpResponse
 from django.test import RequestFactory, TestCase, override_settings
 from django.urls import reverse
@@ -13,6 +17,7 @@ from django.utils import timezone
 
 from portal.models import CompanyProfile, INSTITUTION_NAME, InternProfile
 
+from .email_backends import EmailDeliveryError, ResendEmailBackend, email_delivery_context
 from .middleware import RoleBasedRouteGuardMiddleware
 from .models import PasswordResetCode, PendingRegistration, User
 
@@ -299,6 +304,8 @@ class AccountFlowTests(TestCase):
         RESEND_API_KEY="test-resend-key",
         DEFAULT_FROM_EMAIL="Fieldwork <no-reply@example.test>",
         EMAIL_TIMEOUT=10,
+        EMAIL_BACKEND="accounts.email_backends.ResendEmailBackend",
+        EMAIL_DELIVERY_CONFIGURED=True,
     )
     def test_resend_http_backend_forms_api_request_and_handles_success(self):
         response = MagicMock()
@@ -314,10 +321,15 @@ class AccountFlowTests(TestCase):
             ["recipient@example.test"],
         )
 
-        with patch("urllib.request.urlopen", return_value=response_context) as urlopen:
-            sent = mail.get_connection(
-                "accounts.email_backends.ResendEmailBackend",
-            ).send_messages([message])
+        self.assertIsInstance(mail.get_connection(), ResendEmailBackend)
+        with self.assertLogs("accounts.email_backends", level="INFO") as captured_logs:
+            with patch("urllib.request.urlopen", return_value=response_context) as urlopen:
+                with email_delivery_context(
+                    workflow_stage="password_recovery",
+                    attempt_id="safe-test-attempt",
+                    request_time="2026-11-30T00:00:00+00:00",
+                ):
+                    sent = mail.get_connection().send_messages([message])
 
         self.assertEqual(sent, 1)
         request = urlopen.call_args.args[0]
@@ -328,6 +340,98 @@ class AccountFlowTests(TestCase):
         self.assertEqual(payload["subject"], "Password reset")
         self.assertEqual(payload["text"], "Your code is 123456")
         self.assertEqual(request.headers["Authorization"], "Bearer test-resend-key")
+        logs = " ".join(captured_logs.output)
+        self.assertIn("provider_status=200", logs)
+        self.assertIn("workflow_stage=password_recovery", logs)
+        self.assertIn("attempt_id=safe-test-attempt", logs)
+        self.assertNotIn("test-resend-key", logs)
+        self.assertNotIn("recipient@example.test", logs)
+        self.assertNotIn("123456", logs)
+
+    def test_resend_http_backend_rejects_missing_api_key_without_network_request(self):
+        message = EmailMessage("Password reset", "Do not log this body", "from@example.test", ["to@example.test"])
+        with override_settings(RESEND_API_KEY=""):
+            backend = ResendEmailBackend()
+            with self.assertLogs("accounts.email_backends", level="ERROR") as captured_logs:
+                with patch("urllib.request.urlopen") as urlopen:
+                    with self.assertRaises(EmailDeliveryError) as raised:
+                        backend.send_messages([message])
+
+        self.assertEqual(raised.exception.safe_detail, "provider credentials are not configured")
+        urlopen.assert_not_called()
+        self.assertIn("configured=False", " ".join(captured_logs.output))
+        self.assertNotIn("Do not log this body", " ".join(captured_logs.output))
+
+    @override_settings(RESEND_API_KEY="test-resend-key")
+    def test_resend_http_backend_safely_logs_invalid_api_key_response(self):
+        message = EmailMessage("Password reset", "Recovery code 123456", "from@example.test", ["to@example.test"])
+        error_body = (
+            b'{"name":"invalid_api_key","message":"API key bad for recipient@example.test, '
+            b'code 123456, re_test-resend-secret"}'
+        )
+        http_error = urllib.error.HTTPError(
+            "https://api.resend.com/emails",
+            401,
+            "Unauthorized",
+            {},
+            BytesIO(error_body),
+        )
+
+        with self.assertLogs("accounts.email_backends", level="ERROR") as captured_logs:
+            with patch("urllib.request.urlopen", side_effect=http_error):
+                with self.assertRaises(EmailDeliveryError) as raised:
+                    ResendEmailBackend().send_messages([message])
+
+        logs = " ".join(captured_logs.output)
+        self.assertEqual(raised.exception.status_code, 401)
+        self.assertIn("provider_status=401", logs)
+        self.assertIn("invalid_api_key", logs)
+        self.assertIn("provider credentials rejected", logs)
+        self.assertNotIn("recipient@example.test", logs)
+        self.assertNotIn("123456", logs)
+        self.assertNotIn("test-resend-key", logs)
+        self.assertNotIn("re_test-resend-secret", logs)
+        self.assertNotIn("Recovery code 123456", logs)
+
+    @override_settings(RESEND_API_KEY="test-resend-key")
+    def test_resend_http_backend_logs_provider_rejection_safely(self):
+        message = EmailMessage("Password reset", "Recovery code 123456", "from@example.test", ["to@example.test"])
+        http_error = urllib.error.HTTPError(
+            "https://api.resend.com/emails",
+            422,
+            "Unprocessable Entity",
+            {},
+            BytesIO(b'{"name":"validation_error","message":"Sender rejected for sender@example.test"}'),
+        )
+
+        with self.assertLogs("accounts.email_backends", level="ERROR") as captured_logs:
+            with patch("urllib.request.urlopen", side_effect=http_error):
+                with self.assertRaises(EmailDeliveryError) as raised:
+                    ResendEmailBackend().send_messages([message])
+
+        logs = " ".join(captured_logs.output)
+        self.assertEqual(raised.exception.status_code, 422)
+        self.assertIn("provider_status=422", logs)
+        self.assertIn("validation_error", logs)
+        self.assertIn("sender configuration rejected", logs)
+        self.assertNotIn("sender@example.test", logs)
+        self.assertNotIn("Recovery code 123456", logs)
+
+    @override_settings(RESEND_API_KEY="test-resend-key")
+    def test_resend_http_backend_logs_network_timeout_without_sensitive_details(self):
+        message = EmailMessage("Password reset", "Recovery code 123456", "from@example.test", ["to@example.test"])
+
+        with self.assertLogs("accounts.email_backends", level="ERROR") as captured_logs:
+            with patch("urllib.request.urlopen", side_effect=socket.timeout("timed out")):
+                with self.assertRaises(EmailDeliveryError) as raised:
+                    ResendEmailBackend().send_messages([message])
+
+        logs = " ".join(captured_logs.output)
+        self.assertEqual(raised.exception.safe_detail, "provider request timed out")
+        self.assertIn("provider_status=unavailable", logs)
+        self.assertIn("safe_detail=provider request timed out", logs)
+        self.assertNotIn("Recovery code 123456", logs)
+        self.assertNotIn("timed out", str(raised.exception.__cause__))
 
     def test_coordinator_role_displays_as_admin_without_changing_its_stored_value(self):
         coordinator = User.objects.create_user(
@@ -1013,18 +1117,66 @@ class AccountFlowTests(TestCase):
             PasswordResetCode.objects.filter(email="smtp@example.test", used_at__isnull=True).exists()
         )
 
+    def test_password_recovery_resend_failure_logs_stage_and_safe_provider_status(self):
+        user = User.objects.create_user(
+            username="resend-diagnostic-user",
+            email="diagnostic@example.test",
+            password="Initial-Password-927!",
+        )
+        http_error = urllib.error.HTTPError(
+            "https://api.resend.com/emails",
+            403,
+            "Forbidden",
+            {},
+            BytesIO(b'{"name":"restricted_api_key","message":"Rejected recipient diagnostic@example.test, code 654321"}'),
+        )
+
+        with override_settings(
+            EMAIL_BACKEND="accounts.email_backends.ResendEmailBackend",
+            EMAIL_DELIVERY_CONFIGURED=True,
+            EMAIL_PROVIDER="resend",
+            RESEND_API_KEY="test-resend-key",
+            DEFAULT_FROM_EMAIL="onboarding@resend.dev",
+        ):
+            with self.assertLogs("accounts.email_backends", level="ERROR") as backend_logs:
+                with self.assertLogs("accounts.views", level="ERROR") as view_logs:
+                    with patch("urllib.request.urlopen", side_effect=http_error):
+                        response = self.client.post(
+                            reverse("accounts:password_reset"),
+                            {"email": user.email},
+                            follow=True,
+                        )
+
+        self.assertContains(response, "If an active account matches that email")
+        self.assertFalse(
+            PasswordResetCode.objects.filter(user=user, used_at__isnull=True).exists()
+        )
+        combined_logs = " ".join(backend_logs.output + view_logs.output)
+        self.assertIn("workflow_stage=password_recovery", combined_logs)
+        self.assertIn("provider_status=403", combined_logs)
+        self.assertIn("restricted_api_key", combined_logs)
+        self.assertIn("recipient rejected", combined_logs)
+        self.assertNotIn("diagnostic@example.test", combined_logs)
+        self.assertNotIn("654321", combined_logs)
+        self.assertNotIn("test-resend-key", combined_logs)
+
     def test_forgot_password_unconfigured_delivery_does_not_issue_code_or_claim_delivery(self):
         user = User.objects.create_user(
             username="unconfigured-reset",
             email="unconfigured-reset@example.test",
             password="Initial-Password-927!",
         )
-        with override_settings(EMAIL_DELIVERY_CONFIGURED=False), patch("accounts.views.send_mail") as send_mail_mock:
-            response = self.client.post(
-                reverse("accounts:password_reset"),
-                {"email": user.email},
-                follow=True,
-            )
+        with override_settings(
+            EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+            EMAIL_DELIVERY_CONFIGURED=False,
+        ):
+            self.assertIsInstance(mail.get_connection(), LocmemEmailBackend)
+            with patch("accounts.views.send_mail") as send_mail_mock:
+                response = self.client.post(
+                    reverse("accounts:password_reset"),
+                    {"email": user.email},
+                    follow=True,
+                )
 
         self.assertRedirects(response, reverse("accounts:password_reset_verify"))
         self.assertContains(response, "If an active account matches that email")

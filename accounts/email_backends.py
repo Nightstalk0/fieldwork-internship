@@ -1,41 +1,193 @@
+import contextvars
 import json
+import logging
+import re
+import secrets
+import socket
+import time
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
+from datetime import datetime, timezone
 
 from django.conf import settings
 from django.core.mail.backends.base import BaseEmailBackend
+
+
+LOGGER = logging.getLogger(__name__)
+_EMAIL_DELIVERY_CONTEXT = contextvars.ContextVar("email_delivery_context", default=None)
+
+
+class EmailDeliveryError(OSError):
+    """Email failure carrying only a safe diagnostic summary."""
+
+    def __init__(self, safe_detail, *, status_code=None):
+        super().__init__(safe_detail)
+        self.safe_detail = safe_detail
+        self.status_code = status_code
+
+
+@contextmanager
+def email_delivery_context(*, workflow_stage, attempt_id, request_time):
+    """Attach non-sensitive workflow metadata to provider diagnostics."""
+    token = _EMAIL_DELIVERY_CONTEXT.set({
+        "workflow_stage": workflow_stage,
+        "attempt_id": attempt_id,
+        "request_time": request_time,
+    })
+    try:
+        yield
+    finally:
+        _EMAIL_DELIVERY_CONTEXT.reset(token)
+
+
+def _provider_error_detail(http_error):
+    try:
+        raw_body = http_error.read(8192).decode("utf-8", errors="replace")
+        payload = json.loads(raw_body)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError):
+        return "provider returned an unreadable error response"
+
+    if not isinstance(payload, dict):
+        return "provider returned an invalid error response"
+
+    error_name = payload.get("name") or payload.get("type") or payload.get("code") or ""
+    message = payload.get("message") or payload.get("error") or ""
+    if not isinstance(error_name, str):
+        error_name = ""
+    if not isinstance(message, str):
+        message = ""
+
+    safe_name = error_name if re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", error_name) else ""
+    if re.search(r"\bre_[A-Za-z0-9_-]+\b", safe_name):
+        safe_name = "provider_error"
+
+    normalized_message = message.casefold()
+    if any(term in normalized_message for term in ("api key", "credential", "unauthorized", "authentication")):
+        safe_category = "provider credentials rejected"
+    elif any(term in normalized_message for term in ("domain", "sender", "from address")):
+        safe_category = "sender configuration rejected"
+    elif "recipient" in normalized_message:
+        safe_category = "recipient rejected"
+    elif any(term in normalized_message for term in ("rate limit", "too many requests")):
+        safe_category = "provider rate limited the request"
+    elif any(term in normalized_message for term in ("quota", "limit exceeded")):
+        safe_category = "provider quota exceeded"
+    elif any(term in normalized_message for term in ("invalid", "validation")):
+        safe_category = "provider validation failed"
+    else:
+        safe_category = "provider rejected the request"
+
+    details = ": ".join(part for part in (safe_name, safe_category) if part)
+    return details or "provider rejected the request"
+
+
+def _network_error_detail(error):
+    reason = error.reason if isinstance(error, urllib.error.URLError) else error
+    if isinstance(reason, (TimeoutError, socket.timeout)):
+        return "provider request timed out"
+    return "provider network connection failed"
 
 
 class BaseHttpEmailBackend(BaseEmailBackend):
     """Send Django EmailMessage objects over HTTPS using stdlib urllib."""
 
     endpoint = ""
+    provider_name = "http_email"
 
     def _build_request(self, message):
         raise NotImplementedError
 
+    @property
+    def is_configured(self):
+        return True
+
+    def _log_result(self, *, result, context, status_code=None, detail=None, duration_ms=None):
+        fields = (
+            "provider=%s workflow_stage=%s configured=%s request_time=%s "
+            "attempt_id=%s provider_status=%s duration_ms=%s"
+        )
+        values = (
+            self.provider_name,
+            context["workflow_stage"],
+            self.is_configured,
+            context["request_time"],
+            context["attempt_id"],
+            status_code if status_code is not None else "unavailable",
+            duration_ms if duration_ms is not None else "unavailable",
+        )
+        if detail:
+            fields += " safe_detail=%s"
+            values += (detail,)
+        log_method = LOGGER.error if result == "failed" else LOGGER.info
+        log_method("email_delivery_result result=%s " + fields, result, *values)
+
     def send_messages(self, email_messages):
         if not email_messages:
             return 0
+
         sent_count = 0
         timeout = getattr(settings, "EMAIL_TIMEOUT", 10)
         for message in email_messages:
             if not message.to:
                 continue
-            request = self._build_request(message)
+
+            active_context = _EMAIL_DELIVERY_CONTEXT.get() or {}
+            context = {
+                "workflow_stage": active_context.get("workflow_stage", "unspecified"),
+                "attempt_id": active_context.get("attempt_id") or secrets.token_hex(8),
+                "request_time": active_context.get("request_time") or datetime.now(timezone.utc).isoformat(),
+            }
+            started_at = time.monotonic()
+            status_code = None
             try:
+                if not self.is_configured:
+                    raise EmailDeliveryError("provider credentials are not configured")
+
+                request = self._build_request(message)
                 with urllib.request.urlopen(request, timeout=timeout) as response:
-                    if 200 <= response.status < 300:
-                        sent_count += 1
-                    else:
-                        raise OSError(f"Email API returned HTTP {response.status}")
+                    status_code = response.status
+                    if not 200 <= status_code < 300:
+                        raise EmailDeliveryError(
+                            "provider returned a non-success response",
+                            status_code=status_code,
+                        )
             except urllib.error.HTTPError as exc:
-                detail = exc.read().decode("utf-8", errors="replace")
-                if not self.fail_silently:
-                    raise OSError(f"Email API error HTTP {exc.code}: {detail}") from exc
+                status_code = exc.code
+                error = EmailDeliveryError(
+                    _provider_error_detail(exc),
+                    status_code=status_code,
+                )
             except urllib.error.URLError as exc:
-                if not self.fail_silently:
-                    raise OSError(f"Email API connection failed: {exc.reason}") from exc
+                error = EmailDeliveryError(_network_error_detail(exc))
+            except (TimeoutError, socket.timeout) as exc:
+                error = EmailDeliveryError(_network_error_detail(exc))
+            except EmailDeliveryError as exc:
+                error = exc
+            except OSError:
+                # Avoid logging exception text from lower-level libraries, which can
+                # include request data or other environment-specific details.
+                error = EmailDeliveryError("local request or network error")
+            else:
+                sent_count += 1
+                self._log_result(
+                    result="accepted",
+                    context=context,
+                    status_code=status_code,
+                    duration_ms=round((time.monotonic() - started_at) * 1000),
+                )
+                continue
+
+            self._log_result(
+                result="failed",
+                context=context,
+                status_code=error.status_code,
+                detail=error.safe_detail,
+                duration_ms=round((time.monotonic() - started_at) * 1000),
+            )
+            if not self.fail_silently:
+                raise error from None
+
         return sent_count
 
 
@@ -43,11 +195,16 @@ class ResendEmailBackend(BaseHttpEmailBackend):
     """Send email via the Resend HTTPS API (works when SMTP ports are blocked)."""
 
     endpoint = "https://api.resend.com/emails"
+    provider_name = "resend"
+
+    @property
+    def is_configured(self):
+        return bool(getattr(settings, "RESEND_API_KEY", "").strip())
 
     def _build_request(self, message):
-        api_key = getattr(settings, "RESEND_API_KEY", "")
+        api_key = getattr(settings, "RESEND_API_KEY", "").strip()
         if not api_key:
-            raise OSError("RESEND_API_KEY is not configured.")
+            raise EmailDeliveryError("RESEND_API_KEY is not configured")
         payload = {
             "from": message.from_email or settings.DEFAULT_FROM_EMAIL,
             "to": list(message.to),
@@ -83,11 +240,16 @@ class BrevoEmailBackend(BaseHttpEmailBackend):
     """Send email via the Brevo HTTPS API (works when SMTP ports are blocked)."""
 
     endpoint = "https://api.brevo.com/v3/smtp/email"
+    provider_name = "brevo"
+
+    @property
+    def is_configured(self):
+        return bool(getattr(settings, "BREVO_API_KEY", "").strip())
 
     def _build_request(self, message):
-        api_key = getattr(settings, "BREVO_API_KEY", "")
+        api_key = getattr(settings, "BREVO_API_KEY", "").strip()
         if not api_key:
-            raise OSError("BREVO_API_KEY is not configured.")
+            raise EmailDeliveryError("BREVO_API_KEY is not configured")
         sender_email = (message.from_email or settings.DEFAULT_FROM_EMAIL).strip()
         payload = {
             "sender": {"email": sender_email},

@@ -21,6 +21,7 @@ from django.views.decorators.http import require_GET, require_POST
 
 from portal.models import CompanyProfile, INSTITUTION_NAME, InternProfile
 
+from .email_backends import email_delivery_context
 from .locations import (
     get_barangays_for_city,
     get_cities_for_province,
@@ -637,8 +638,36 @@ def _find_reset_user(email):
 
 
 def _send_password_reset_code(user):
+    attempt_id = secrets.token_hex(8)
+    request_time = timezone.now().isoformat()
+    provider = settings.EMAIL_PROVIDER or {
+        "accounts.email_backends.ResendEmailBackend": "resend",
+        "accounts.email_backends.BrevoEmailBackend": "brevo",
+        "django.core.mail.backends.smtp.EmailBackend": "smtp",
+        "django.core.mail.backends.locmem.EmailBackend": "locmem",
+    }.get(settings.EMAIL_BACKEND, "django")
+    delivery_context = {
+        "workflow_stage": "password_recovery",
+        "attempt_id": attempt_id,
+        "request_time": request_time,
+    }
+    LOGGER.info(
+        "password_recovery_delivery_attempt provider=%s configured=%s workflow_stage=%s request_time=%s attempt_id=%s",
+        provider,
+        settings.EMAIL_DELIVERY_CONFIGURED,
+        delivery_context["workflow_stage"],
+        request_time,
+        attempt_id,
+    )
     if not settings.EMAIL_DELIVERY_CONFIGURED:
-        LOGGER.warning("Password reset email delivery is not configured.")
+        LOGGER.warning(
+            "password_recovery_delivery_result result=not_configured provider=%s configured=false "
+            "workflow_stage=%s request_time=%s attempt_id=%s",
+            provider,
+            delivery_context["workflow_stage"],
+            request_time,
+            attempt_id,
+        )
         return "unconfigured", None
 
     now = timezone.now()
@@ -650,6 +679,14 @@ def _send_password_reset_code(user):
             expires_at__gt=now,
         ).first()
         if latest and now - latest.created_at < timedelta(seconds=PasswordResetCode.RESEND_COOLDOWN_SECONDS):
+            LOGGER.info(
+                "password_recovery_delivery_result result=cooldown provider=%s configured=true "
+                "workflow_stage=%s request_time=%s attempt_id=%s",
+                provider,
+                delivery_context["workflow_stage"],
+                request_time,
+                attempt_id,
+            )
             return "cooldown", latest
         reset_code, raw_code = PasswordResetCode.issue_for_user(locked_user)
 
@@ -663,20 +700,40 @@ def _send_password_reset_code(user):
         "If you did not request a password reset, you can safely ignore this email."
     )
     try:
-        sent_count = send_mail(
-            subject,
-            message,
-            settings.DEFAULT_FROM_EMAIL,
-            [locked_user.email],
-            fail_silently=False,
-        )
+        with email_delivery_context(**delivery_context):
+            sent_count = send_mail(
+                subject,
+                message,
+                settings.DEFAULT_FROM_EMAIL,
+                [locked_user.email],
+                fail_silently=False,
+            )
         if sent_count != 1:
             raise OSError("Email provider did not confirm delivery.")
-    except (SMTPException, OSError):
-        LOGGER.exception("Failed to send password reset code for user %s.", locked_user.pk)
+    except (SMTPException, OSError) as exc:
+        provider_status = getattr(exc, "status_code", None)
+        safe_detail = getattr(exc, "safe_detail", "email provider did not accept the request")
+        LOGGER.error(
+            "password_recovery_delivery_result result=failed provider=%s configured=true "
+            "workflow_stage=%s request_time=%s attempt_id=%s provider_status=%s safe_detail=%s",
+            provider,
+            delivery_context["workflow_stage"],
+            request_time,
+            attempt_id,
+            provider_status if provider_status is not None else "unavailable",
+            safe_detail,
+        )
         reset_code.used_at = timezone.now()
         reset_code.save(update_fields=("used_at",))
         return "error", None
+    LOGGER.info(
+        "password_recovery_delivery_result result=accepted provider=%s configured=true "
+        "workflow_stage=%s request_time=%s attempt_id=%s",
+        provider,
+        delivery_context["workflow_stage"],
+        request_time,
+        attempt_id,
+    )
     return "sent", reset_code
 
 
