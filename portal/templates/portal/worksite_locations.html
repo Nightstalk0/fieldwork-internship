@@ -167,11 +167,30 @@
   };
 
   const updateMapPoint = (latitude, longitude, recenter = false) => {
-    if (!worksiteMarker || !worksiteMap) return;
+    if (!worksiteMap) return;
     const point = [latitude, longitude];
-    worksiteMarker.setLatLng(point);
-    worksiteGeofenceCircle.setLatLng(point);
+    if (!worksiteMarker) {
+      worksiteMarker = L.marker(point, { draggable: true }).addTo(worksiteMap);
+      worksiteGeofenceCircle = L.circle(point, {
+        radius: Number(document.getElementById("id_radius_meters").value) || 100,
+        color: "#4A1D1F",
+        fillColor: "#4A1D1F",
+        fillOpacity: 0.2,
+        weight: 1,
+      }).addTo(worksiteMap);
+      worksiteMarker.on("dragend", (event) => savePinPosition(event.target.getLatLng()));
+    } else {
+      worksiteMarker.setLatLng(point);
+      worksiteGeofenceCircle.setLatLng(point);
+    }
     if (recenter) worksiteMap.setView(point);
+  };
+
+  const savePinPosition = (point) => {
+    markLocationChanged();
+    setWorksiteCoordinates(point.lat, point.lng);
+    updateMapPoint(point.lat, point.lng);
+    locationStatus.textContent = "Pin moved. The saved coordinates now match the pin position.";
   };
 
   captureLocationButton.addEventListener("click", () => {
@@ -200,14 +219,14 @@
   });
 
   const initializeOpenStreetMap = () => {
-    const defaultPosition = [14.9500, 120.9167];
     const savedLatitude = Number(latitudeInput.value);
     const savedLongitude = Number(longitudeInput.value);
     const hasSavedPosition = latitudeInput.value && longitudeInput.value
       && Number.isFinite(savedLatitude) && Number.isFinite(savedLongitude);
-    const initialPosition = hasSavedPosition ? [savedLatitude, savedLongitude] : defaultPosition;
     const radiusInput = document.getElementById("id_radius_meters");
-    worksiteMap = L.map("worksite-map").setView(initialPosition, 16);
+    worksiteMap = L.map("worksite-map");
+    if (hasSavedPosition) worksiteMap.setView([savedLatitude, savedLongitude], 16);
+    else worksiteMap.fitWorld();
     const worksiteTiles = L.tileLayer("https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png", {
       maxZoom: 19,
       subdomains: ["a", "b", "c"],
@@ -220,28 +239,12 @@
       locationStatus.textContent = "Map tiles could not be loaded. The pin can still be adjusted.";
     });
     worksiteTiles.addTo(worksiteMap);
-    worksiteMarker = L.marker(initialPosition, { draggable: true }).addTo(worksiteMap);
-    worksiteGeofenceCircle = L.circle(initialPosition, {
-      radius: Number(radiusInput.value) || 100,
-      color: "#4A1D1F",
-      fillColor: "#4A1D1F",
-      fillOpacity: 0.2,
-      weight: 1,
-    }).addTo(worksiteMap);
+    if (hasSavedPosition) updateMapPoint(savedLatitude, savedLongitude);
     radiusInput.addEventListener("input", () => {
-      worksiteGeofenceCircle.setRadius(Number(radiusInput.value) || 100);
+      worksiteGeofenceCircle?.setRadius(Number(radiusInput.value) || 100);
       confirmationCheckbox.checked = false;
     });
-    const savePinPosition = (point) => {
-      markLocationChanged();
-      setWorksiteCoordinates(point.lat, point.lng);
-      worksiteGeofenceCircle.setLatLng(point);
-      locationStatus.textContent = "Pin moved. The saved coordinates now match the pin position.";
-    };
-    worksiteMarker.on("dragend", (event) => savePinPosition(event.target.getLatLng()));
     worksiteMap.on("click", (event) => {
-      worksiteMarker.setLatLng(event.latlng);
-      worksiteGeofenceCircle.setLatLng(event.latlng);
       savePinPosition(event.latlng);
     });
 

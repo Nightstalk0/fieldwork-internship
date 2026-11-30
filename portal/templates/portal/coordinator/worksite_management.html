@@ -317,43 +317,54 @@
       longitudeInput.value = Number(lng).toFixed(6);
     };
 
+    const updateAdminMapPoint = (lat, lng, recenter = false) => {
+      if (!worksiteMap) return;
+      const point = [lat, lng];
+      if (!worksiteMarker) {
+        worksiteMarker = L.marker(point, { draggable: true }).addTo(worksiteMap);
+        worksiteCircle = L.circle(point, {
+          radius: Number(radiusInput.value) || 100,
+          color: "#4A1D1F",
+          fillColor: "#4A1D1F",
+          fillOpacity: 0.2,
+          weight: 1,
+        }).addTo(worksiteMap);
+        worksiteMarker.on("dragend", (event) => savePin(event.target.getLatLng()));
+      } else {
+        worksiteMarker.setLatLng(point);
+        worksiteCircle.setLatLng(point);
+      }
+      if (recenter) worksiteMap.setView(point);
+    };
+
     const initCreateMap = () => {
       if (!companyDetails.open || typeof L === "undefined") return;
       if (worksiteMap) {
         worksiteMap.invalidateSize();
         return;
       }
-      const initialPosition = (latitudeInput.value && longitudeInput.value)
-        ? [Number(latitudeInput.value), Number(longitudeInput.value)]
-        : [14.9500, 120.9167];
-      worksiteMap = L.map("worksite-map").setView(initialPosition, 16);
+      const hasSavedPosition = Boolean(latitudeInput.value && longitudeInput.value);
+      worksiteMap = L.map("worksite-map");
+      if (hasSavedPosition) worksiteMap.setView([Number(latitudeInput.value), Number(longitudeInput.value)], 16);
+      else worksiteMap.fitWorld();
       L.tileLayer("https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png", {
         maxZoom: 19,
         subdomains: ["a", "b", "c"],
         attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors | HOT map style by <a href="https://www.openstreetmap.fr/">OpenStreetMap France</a>',
       }).addTo(worksiteMap);
-      worksiteMarker = L.marker(initialPosition, { draggable: true }).addTo(worksiteMap);
-      worksiteCircle = L.circle(initialPosition, {
-        radius: Number(radiusInput.value) || 100,
-        color: "#4A1D1F",
-        fillColor: "#4A1D1F",
-        fillOpacity: 0.2,
-        weight: 1,
-      }).addTo(worksiteMap);
+      if (hasSavedPosition) updateAdminMapPoint(Number(latitudeInput.value), Number(longitudeInput.value));
       const savePin = (pt) => {
         accuracyInput.value = "";
         confirmationCheckbox.checked = false;
         setCoords(pt.lat, pt.lng);
-        worksiteCircle.setLatLng(pt);
+        updateAdminMapPoint(pt.lat, pt.lng);
         locationStatus.textContent = "Pin moved. Review coordinates and confirm before saving.";
       };
-      worksiteMarker.on("dragend", (e) => savePin(e.target.getLatLng()));
       worksiteMap.on("click", (e) => {
-        worksiteMarker.setLatLng(e.latlng);
         savePin(e.latlng);
       });
       radiusInput?.addEventListener("input", () => {
-        worksiteCircle.setRadius(Number(radiusInput.value) || 100);
+        worksiteCircle?.setRadius(Number(radiusInput.value) || 100);
       });
     };
 
@@ -372,12 +383,7 @@
       navigator.geolocation.getCurrentPosition((pos) => {
         const accuracy = Number(pos.coords.accuracy);
         setCoords(pos.coords.latitude, pos.coords.longitude);
-        if (worksiteMarker && worksiteMap && worksiteCircle) {
-          const pt = [pos.coords.latitude, pos.coords.longitude];
-          worksiteMarker.setLatLng(pt);
-          worksiteCircle.setLatLng(pt);
-          worksiteMap.setView(pt);
-        }
+        updateAdminMapPoint(pos.coords.latitude, pos.coords.longitude, true);
         accuracyInput.value = Number.isFinite(accuracy) && accuracy > 0 ? String(Math.ceil(accuracy)) : "0";
         confirmationCheckbox.checked = false;
         locationStatus.textContent = accuracy > maximumAccuracyMeters

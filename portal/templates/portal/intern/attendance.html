@@ -35,6 +35,7 @@
       · <strong>Distance:</strong> <span id="gps-distance-display">Waiting for GPS</span>
       · <strong>GPS accuracy:</strong> <span id="gps-accuracy-display">Not checked yet</span>
     </p>
+    <p class="muted"><strong>Current device GPS coordinates:</strong> <span id="gps-coordinates-display">Waiting for a fresh device location</span></p>
   </div>
   {% else %}
   <p class="status status-risk" id="no-approved-worksite-notice">No approved OJT worksite has been assigned yet. Please contact the Admin.</p>
@@ -130,6 +131,7 @@
 {% include "portal/_dtr_breakdown.html" %}
 {% endblock %}
 {% block scripts %}
+<script src="{% static 'js/device-geolocation.js' %}"></script>
 <script>
   const noteInput = document.getElementById("attendance-note");
   const noteKey = `fieldwork-attendance-note-{{ today|date:'Y-m-d' }}`;
@@ -154,6 +156,7 @@
   const locationCheckResult = document.getElementById("location-check-result");
   const gpsDistanceDisplay = document.getElementById("gps-distance-display");
   const gpsAccuracyDisplay = document.getElementById("gps-accuracy-display");
+  const gpsCoordinatesDisplay = document.getElementById("gps-coordinates-display");
   const retryGpsButton = document.getElementById("retry-gps-check");
   const submitLocationExceptionButton = document.getElementById("submit-location-exception");
   const locationReasonDialog = document.getElementById("location-reason-dialog");
@@ -171,7 +174,6 @@
   let pendingLocationRequiresReason = true;
   let pendingLocationStatus = "unavailable";
   let pendingClosestWorksite = null;
-  let activeLocationWatchId = null;
   let attendanceSubmitting = false;
   let stopFaceDetection = null;
   let stableFaceFrames = 0;
@@ -783,56 +785,27 @@
     checkResult.hidden = false;
   };
 
-  const stopLocationWatch = () => {
-    if (activeLocationWatchId !== null && navigator.geolocation?.clearWatch) {
-      navigator.geolocation.clearWatch(activeLocationWatchId);
-      activeLocationWatchId = null;
-    }
-  };
-
-  const captureLocationForPreview = () => new Promise((resolve) => {
+  const captureLocationForPreview = async () => {
     const latitudeField = currentForm.elements[`${currentForm.dataset.action}_latitude`];
     const longitudeField = currentForm.elements[`${currentForm.dataset.action}_longitude`];
     const accuracyField = currentForm.elements[`${currentForm.dataset.action}_accuracy_meters`];
     latitudeField.value = "";
     longitudeField.value = "";
     accuracyField.value = "";
-    stopLocationWatch();
-    if (!navigator.geolocation) {
-      pendingClosestWorksite = null;
-      setGeofenceStatus("unavailable");
-      locationStatus.textContent = "We couldn't access your location. Please enable location permission in your browser and try again.";
-      resolve(false);
-      return;
-    }
-
+    pendingClosestWorksite = null;
+    if (gpsCoordinatesDisplay) gpsCoordinatesDisplay.textContent = "Waiting for a fresh device location";
+    setGeofenceStatus("unavailable", null, 100, "Assigned worksite");
     locationStatus.textContent = "Getting your current location...";
-    let settled = false;
-    let bestReading = null;
-    let freshReadingsCount = 0;
-    const maxStaleAgeMs = 30000;
-    const settleDelayMs = 3500;
-    const hardTimeoutMs = 15000;
-
-    const finalize = (reading) => {
-      if (settled) return;
-      settled = true;
-      window.clearTimeout(settleTimer);
-      window.clearTimeout(hardTimer);
-      stopLocationWatch();
-      if (!reading) {
-        pendingClosestWorksite = null;
-        accuracyField.value = "";
-        setGeofenceStatus("unavailable");
-        locationStatus.textContent = "We couldn't access your location. Please enable location permission in your browser and try again.";
-        resolve(false);
-        return;
-      }
+    try {
+      const reading = await window.FieldworkDeviceGeolocation.getCurrentPosition();
       const { latitude, longitude, accuracy } = reading;
       latitudeField.value = latitude.toFixed(6);
       longitudeField.value = longitude.toFixed(6);
-      accuracyField.value = Number.isFinite(accuracy) && accuracy > 0 ? accuracy.toFixed(1) : "";
-      locationStatus.textContent = "Your current location has been detected.";
+      accuracyField.value = accuracy.toFixed(1);
+      if (gpsCoordinatesDisplay) {
+        gpsCoordinatesDisplay.textContent = `${latitude.toFixed(6)}, ${longitude.toFixed(6)}`;
+      }
+      locationStatus.textContent = "Fresh device location captured. The server will verify its distance from the approved worksite.";
       pendingClosestWorksite = findClosestWorksite(latitude, longitude);
       if (pendingClosestWorksite) {
         const previewStatus = pendingClosestWorksite.distance <= 100
@@ -848,53 +821,20 @@
       } else {
         setGeofenceStatus("unavailable", null, 100, "Assigned worksite", accuracy);
       }
-      resolve(true);
-    };
-
-    const settleTimer = window.setTimeout(() => finalize(bestReading), settleDelayMs);
-    const hardTimer = window.setTimeout(() => finalize(bestReading), hardTimeoutMs);
-
-    const onPosition = (position) => {
-      if (settled) return;
-      const timestamp = Number(position.timestamp);
-      if (Number.isFinite(timestamp) && (Date.now() - timestamp) > maxStaleAgeMs) {
-        return;
-      }
-      const { latitude, longitude } = position.coords;
-      const accuracy = Number(position.coords.accuracy);
-      if (!Number.isFinite(latitude) || !Number.isFinite(longitude)
-        || latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
-        return;
-      }
-      freshReadingsCount += 1;
-      const candidate = { latitude, longitude, accuracy: Number.isFinite(accuracy) && accuracy > 0 ? accuracy : null };
-      if (!bestReading || (candidate.accuracy !== null && (bestReading.accuracy === null || candidate.accuracy < bestReading.accuracy))) {
-        bestReading = candidate;
-      }
-      if (freshReadingsCount >= 1) {
-        finalize(bestReading);
-      }
-    };
-
-    const onError = () => {
-      if (settled) return;
-      finalize(bestReading);
-    };
-
-    if (typeof navigator.geolocation.watchPosition === "function") {
-      activeLocationWatchId = navigator.geolocation.watchPosition(onPosition, onError, {
-        enableHighAccuracy: true,
-        timeout: hardTimeoutMs,
-        maximumAge: 0,
-      });
-    } else {
-      navigator.geolocation.getCurrentPosition(onPosition, onError, {
-        enableHighAccuracy: true,
-        timeout: hardTimeoutMs,
-        maximumAge: 0,
-      });
+      return true;
+    } catch (error) {
+      pendingClosestWorksite = null;
+      latitudeField.value = "";
+      longitudeField.value = "";
+      accuracyField.value = "";
+      if (gpsCoordinatesDisplay) gpsCoordinatesDisplay.textContent = "Unavailable";
+      setGeofenceStatus("unavailable");
+      locationStatus.textContent = error instanceof Error
+        ? error.message
+        : "Location access failed. Check your device settings and retry.";
+      return false;
     }
-  });
+  };
 
   const checkCapturedFrame = async (faceImage) => {
     try {
@@ -1335,7 +1275,6 @@
 
   document.getElementById("cancel-face-capture").addEventListener("click", () => {
     clearScheduledRetake();
-    stopLocationWatch();
     stopCamera();
     currentForm = null;
     pendingFaceImage = "";
@@ -1345,7 +1284,6 @@
   });
 
   window.addEventListener("pagehide", () => {
-    stopLocationWatch();
     stopCamera();
   });
 </script>

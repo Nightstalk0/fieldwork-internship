@@ -78,6 +78,8 @@ def log_company_view_failures(view_name):
         def wrapped(*args, **kwargs):
             try:
                 return view(*args, **kwargs)
+            except Http404:
+                raise
             except Exception as exc:
                 _log_company_view_failure(view_name, exc)
                 raise
@@ -245,8 +247,14 @@ def admin_required(view):
 def intern_api_required():
     def decorate(view):
         @wraps(view)
-        @require_POST
         def wrapped(request, *args, **kwargs):
+            if request.method != "POST":
+                response = JsonResponse(
+                    {"error": "This face-capture endpoint requires a POST request.", "code": "method_not_allowed"},
+                    status=405,
+                )
+                response["Allow"] = "POST"
+                return response
             if not request.user.is_authenticated:
                 return JsonResponse({"error": "Your session expired. Sign in again and retry."}, status=401)
             if request.user.is_admin or request.user.role != User.Role.INTERN:
@@ -4038,6 +4046,7 @@ def applicant_screening(request):
 
 
 @role_required(User.Role.COMPANY)
+@log_company_view_failures("application_decide")
 @require_POST
 def application_decide(request, application_id, decision):
     company = get_object_or_404(CompanyProfile, user=request.user)
@@ -4051,7 +4060,10 @@ def application_decide(request, application_id, decision):
     with transaction.atomic():
         InternProfile.objects.select_for_update().get(pk=application.intern_id)
         locked_app = get_object_or_404(
-            Application.objects.select_for_update().select_related("intern__user", "company", "posting"),
+            # `posting` is nullable for direct Company applications. PostgreSQL
+            # cannot lock the nullable side of the outer join produced by
+            # select_related("posting") with an unrestricted FOR UPDATE.
+            Application.objects.select_for_update().select_related("intern__user", "company"),
             pk=application.pk,
             company=company,
         )

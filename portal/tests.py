@@ -128,6 +128,20 @@ class PortalWorkflowTests(TestCase):
             **extra,
         }
 
+    def test_face_capture_api_get_requests_return_explicit_json_405(self):
+        self.client.force_login(self.intern_user)
+
+        for route_name in (
+            "face_detection_preview",
+            "face_enrollment_preview",
+            "attendance_face_preview",
+        ):
+            with self.subTest(route=route_name):
+                response = self.client.get(reverse(f"portal:{route_name}"))
+                self.assertEqual(response.status_code, 405)
+                self.assertEqual(response["Allow"], "POST")
+                self.assertEqual(response.json()["code"], "method_not_allowed")
+
     def test_mobile_drawer_renders_complete_intern_navigation_without_privileged_links(self):
         self.client.force_login(self.intern_user)
 
@@ -3693,6 +3707,43 @@ class PortalWorkflowTests(TestCase):
         self.assertTrue(application.admin_review_required)
         self.assertTrue(application.is_waiting_for_admin_review)
 
+    def test_company_can_accept_direct_application_with_nullable_posting(self):
+        application = Application.objects.create(
+            intern=self.intern,
+            company=self.company,
+            posting=None,
+        )
+        self.client.force_login(self.company_user)
+
+        response = self.client.post(
+            reverse("portal:application_decide", args=(application.pk, "accept"))
+        )
+
+        self.assertRedirects(response, reverse("portal:applicant_screening"))
+        application.refresh_from_db()
+        self.assertIsNone(application.posting_id)
+        self.assertEqual(application.status, Application.Status.ACCEPTED)
+        self.assertTrue(application.is_waiting_for_admin_review)
+        self.assertIsNone(application.assigned_worksite_id)
+
+    def test_acceptance_unexpected_error_is_logged_and_transaction_rolls_back(self):
+        application = Application.objects.create(intern=self.intern, posting=self.posting)
+        self.client.force_login(self.company_user)
+        self.client.raise_request_exception = False
+
+        with patch("portal.views.audit", side_effect=RuntimeError("private audit detail")):
+            with self.assertLogs("portal.views", level="ERROR") as captured:
+                response = self.client.post(
+                    reverse("portal:application_decide", args=(application.pk, "accept"))
+                )
+
+        self.assertEqual(response.status_code, 500)
+        self.assertIn("application_decide", " ".join(captured.output))
+        self.assertIn("RuntimeError", " ".join(captured.output))
+        self.assertNotIn("private audit detail", " ".join(captured.output))
+        application.refresh_from_db()
+        self.assertEqual(application.status, Application.Status.SUBMITTED)
+
     def test_verified_company_directory_and_direct_application(self):
         hidden_user = User.objects.create_user(
             username="unverified-directory-company",
@@ -4567,8 +4618,9 @@ class PortalWorkflowTests(TestCase):
         self.assertContains(attendance_page, worksite.name)
         self.assertContains(attendance_page, worksite.address)
         self.assertContains(attendance_page, "100 meters")
-        self.assertContains(attendance_page, "navigator.geolocation.watchPosition")
-        self.assertContains(attendance_page, "maximumAge: 0")
+        self.assertContains(attendance_page, "device-geolocation.js")
+        self.assertContains(attendance_page, "FieldworkDeviceGeolocation.getCurrentPosition()")
+        self.assertContains(attendance_page, "gps-coordinates-display")
         self.assertContains(attendance_page, "6371008.8")
         self.assertContains(attendance_page, "retry-gps-check")
 

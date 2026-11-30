@@ -147,10 +147,25 @@
       longitudeField.value = Number(longitude).toFixed(6);
     };
     const updateInternWorksitePin = (latitude, longitude, recenter = true) => {
-      if (!internWorksiteMarker || !internWorksiteMap) return;
+      if (!internWorksiteMap) return;
       const point = [latitude, longitude];
-      internWorksiteMarker.setLatLng(point);
-      internWorksiteCircle.setLatLng(point);
+      if (!internWorksiteMarker) {
+        internWorksiteMarker = L.marker(point, { draggable: true }).addTo(internWorksiteMap);
+        internWorksiteCircle = L.circle(point, {
+          radius: 100,
+          color: "#4A1D1F",
+          fillColor: "#4A1D1F",
+          fillOpacity: 0.2,
+          weight: 1,
+        }).addTo(internWorksiteMap);
+        internWorksiteMarker.on("dragend", (event) => {
+          const position = event.target.getLatLng();
+          saveInternWorksitePin(position.lat, position.lng);
+        });
+      } else {
+        internWorksiteMarker.setLatLng(point);
+        internWorksiteCircle.setLatLng(point);
+      }
       if (recenter) internWorksiteMap.setView(point);
     };
     const updateInternWorksiteForm = () => {
@@ -232,6 +247,7 @@
     const saveInternWorksitePin = (latitude, longitude) => {
       cancelAddressSearch();
       setInternWorksiteCoordinates(latitude, longitude);
+      updateInternWorksitePin(latitude, longitude, false);
       accuracyField.value = "";
       confirmationCheckbox.checked = false;
       updateInternWorksiteForm();
@@ -313,13 +329,13 @@
         internWorksiteMap.invalidateSize();
         return;
       }
-      const defaultPosition = [14.9500, 120.9167];
       const latitude = Number(latitudeField.value);
       const longitude = Number(longitudeField.value);
       const hasSavedPosition = latitudeField.value && longitudeField.value
         && Number.isFinite(latitude) && Number.isFinite(longitude);
-      const initialPosition = hasSavedPosition ? [latitude, longitude] : defaultPosition;
-      internWorksiteMap = L.map("intern-worksite-map").setView(initialPosition, 16);
+      internWorksiteMap = L.map("intern-worksite-map");
+      if (hasSavedPosition) internWorksiteMap.setView([latitude, longitude], 16);
+      else internWorksiteMap.fitWorld();
       window.internWorksiteRequestMap = internWorksiteMap;
       const worksiteTiles = L.tileLayer("https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png", {
         maxZoom: 19,
@@ -333,20 +349,8 @@
         showLocationMessage("Map tiles unavailable", "The map background could not be loaded. The pin can still be adjusted.");
       });
       worksiteTiles.addTo(internWorksiteMap);
-      internWorksiteMarker = L.marker(initialPosition, { draggable: true }).addTo(internWorksiteMap);
-      internWorksiteCircle = L.circle(initialPosition, {
-        radius: 100,
-        color: "#4A1D1F",
-        fillColor: "#4A1D1F",
-        fillOpacity: 0.2,
-        weight: 1,
-      }).addTo(internWorksiteMap);
-      internWorksiteMarker.on("dragend", (event) => {
-        const position = event.target.getLatLng();
-        saveInternWorksitePin(position.lat, position.lng);
-      });
+      if (hasSavedPosition) updateInternWorksitePin(latitude, longitude, false);
       internWorksiteMap.on("click", (event) => {
-        internWorksiteMarker.setLatLng(event.latlng);
         saveInternWorksitePin(event.latlng.lat, event.latlng.lng);
       });
 
