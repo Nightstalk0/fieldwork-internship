@@ -24,13 +24,20 @@
     {% endfor %}
     <p class="muted">This approved location is locked. Contact Admin if it needs correction or replacement.</p>
   {% else %}
+    {% if previous_intern_worksites %}
+    <p class="status status-neutral">An approved intern-submitted worksite is on file, but it is not currently effective for attendance. {{ worksite_readiness.message }}</p>
+    {% elif pending_intern_worksite %}
+    <p class="status status-neutral">No effective worksite is available yet. {{ worksite_readiness.message }}</p>
+    {% else %}
     <p class="status status-neutral">No approved OJT worksite is on file yet. Submit your worksite details below for Admin review.</p>
+    <p class="muted">{{ worksite_readiness.message }}</p>
+    {% endif %}
   {% endif %}
   {% if previous_intern_worksites %}
   <details class="panel previous-worksite-records">
-    <summary>Preserved Intern-submitted worksite record{{ previous_intern_worksites|pluralize }}</summary>
-    <p class="muted">These records are kept for history. Only the worksite identified as effective for attendance is used for geofence checks.</p>
-    {% for worksite in previous_intern_worksites %}<article class="weekly-report-entry"><p><strong>{{ worksite.name }}</strong> · {{ worksite.get_approval_status_display }}</p><p>{{ worksite.address }}</p><p class="muted">Submitted {{ worksite.created_at|date:"M j, Y H:i" }} · Coordinates: {{ worksite.latitude }}, {{ worksite.longitude }}</p></article>{% endfor %}
+    <summary>Approved worksite history ({{ previous_intern_worksites|length }})</summary>
+    <p class="muted">These approved submissions are preserved for history and are not the effective attendance location. The assigned worksite above, when present, is the one used for geofence checks.</p>
+    {% for worksite in previous_intern_worksites %}<article class="weekly-report-entry"><p><strong>{{ worksite.name }}</strong> · Approved · Not effective for attendance</p><p>{{ worksite.address }}</p><p class="muted">Submitted {{ worksite.created_at|date:"M j, Y H:i" }} · Coordinates: {{ worksite.latitude }}, {{ worksite.longitude }}</p></article>{% endfor %}
   </details>
   {% endif %}
   {% if pending_intern_worksite %}

@@ -15,12 +15,18 @@
     {% if face_ready %}
     <span id="attendance-face-status" class="status status-good">✓ Face Ready</span>
     {% else %}
-    <a id="attendance-face-status" class="status status-risk" href="{% url 'portal:profile' %}">Face enrollment needed</a>
+    <a id="attendance-face-status" class="status status-risk" href="{% url 'portal:profile' %}">{{ face_readiness_status }}</a>
     {% endif %}
     {% if location_enrolled %}
     <span id="attendance-geofence-status" class="status status-neutral">📍 {{ primary_worksite.name }} · 100m zone</span>
-    {% elif pending_worksite_request %}
+    {% elif worksite_readiness.status == 'pending' %}
     <a id="attendance-geofence-status" class="status status-risk" href="{% url 'portal:intern_worksite_registration' %}">Worksite awaiting Admin approval</a>
+    {% elif worksite_readiness.status == 'rejected' %}
+    <a id="attendance-geofence-status" class="status status-risk" href="{% url 'portal:intern_worksite_registration' %}">Review worksite correction</a>
+    {% elif worksite_readiness.status == 'inactive' %}
+    <a id="attendance-geofence-status" class="status status-risk" href="{% url 'portal:intern_worksite_registration' %}">Approved worksite inactive</a>
+    {% elif worksite_readiness.status == 'review' %}
+    <a id="attendance-geofence-status" class="status status-risk" href="{% url 'portal:intern_worksite_registration' %}">Worksite needs Admin review</a>
     {% else %}
     <a id="attendance-geofence-status" class="status status-risk" href="{% url 'portal:intern_worksite_registration' %}">Register a worksite</a>
     {% endif %}
@@ -38,7 +44,13 @@
     <p class="muted"><strong>Current device GPS coordinates:</strong> <span id="gps-coordinates-display">Waiting for a fresh device location</span></p>
   </div>
   {% else %}
-  <p class="status status-risk" id="no-approved-worksite-notice">No approved OJT worksite has been assigned yet. Please contact the Admin.</p>
+  <p class="status status-risk" id="no-approved-worksite-notice">{{ worksite_readiness.message }} <a href="{% url 'portal:intern_worksite_registration' %}">View worksite status</a></p>
+  {% endif %}
+  {% if location_enrolled %}
+  <p class="status status-neutral" id="worksite-readiness-notice">{{ worksite_readiness.message }}</p>
+  {% endif %}
+  {% if not face_ready %}
+  <p class="status status-risk" id="face-readiness-notice">{{ face_readiness_message }} <a href="{% url 'portal:profile' %}">Open face enrollment</a></p>
   {% endif %}
   <div class="clock-actions">
     <h2>{% if 'time_in' in pending_face_events %}Time in awaiting approval{% elif today_log.clock_in %}Shift in progress{% else %}{{ today|date:"l, F j" }} · Attendance{% endif %}</h2>
@@ -64,7 +76,6 @@
       <p id="location-check-result" aria-live="polite"></p>
       <div class="clock-actions">
         <button class="button button-primary" id="retry-gps-check" type="button" hidden>Retry GPS</button>
-        <button class="button button-secondary" id="submit-location-exception" type="button" hidden>Submit with explanation</button>
         <button class="button button-secondary" id="retake-face" type="button">Try again now</button>
       </div>
     </section>
@@ -72,7 +83,7 @@
   <label class="note-label">Work note (optional)<input id="attendance-note" type="text" maxlength="255" placeholder="Add a short note" value="{{ today_log.notes }}"></label>
   <div class="clock-actions">
     {% if not today_log.clock_in and 'time_in' not in pending_face_events %}
-      {% if location_enrolled %}
+      {% if location_enrolled and face_ready %}
       <form method="post" action="{% url 'portal:attendance' %}" class="clock-form" data-action="clock_in">
         {% csrf_token %}
         <input type="hidden" name="action" value="clock_in">
@@ -91,7 +102,7 @@
     {% elif 'time_in' in pending_face_events or today_log.clock_in and not today_log.time_in_approved %}
       <span class="status">Time in pending review</span>
     {% elif not today_log.clock_out and 'time_out' not in pending_face_events %}
-    {% if location_enrolled %}
+    {% if location_enrolled and face_ready %}
     <form method="post" action="{% url 'portal:attendance' %}" class="clock-form" data-action="clock_out">
       {% csrf_token %}
       <input type="hidden" name="action" value="clock_out">
@@ -115,18 +126,6 @@
     <span id="location-status" class="muted" aria-live="polite">GPS is checked when you capture your face.</span>
   </div>
 </section>
-<dialog id="location-reason-dialog" class="location-reason-dialog">
-  <form id="location-reason-form">
-    <h2>Location exception</h2>
-    <p id="location-reason-prompt">Your location could not be confirmed within the assigned worksite. Explain why so your supervisor can review this attendance.</p>
-    <label for="location-reason">Required explanation</label>
-    <textarea id="location-reason" minlength="10" maxlength="1000" required rows="4"></textarea>
-    <div class="clock-actions">
-      <button class="button button-secondary" id="cancel-location-reason" type="button">Cancel</button>
-      <button class="button button-primary" type="submit">Submit for review</button>
-    </div>
-  </form>
-</dialog>
 {{ attendance_worksites_json|json_script:"attendance-worksites-data" }}
 {% include "portal/_dtr_breakdown.html" %}
 {% endblock %}
@@ -158,10 +157,6 @@
   const gpsAccuracyDisplay = document.getElementById("gps-accuracy-display");
   const gpsCoordinatesDisplay = document.getElementById("gps-coordinates-display");
   const retryGpsButton = document.getElementById("retry-gps-check");
-  const submitLocationExceptionButton = document.getElementById("submit-location-exception");
-  const locationReasonDialog = document.getElementById("location-reason-dialog");
-  const locationReasonForm = document.getElementById("location-reason-form");
-  const locationReasonInput = document.getElementById("location-reason");
   const retryCameraButton = document.getElementById("retry-camera");
   const manualCaptureButton = document.getElementById("manual-face-capture");
   const diagnosticsEnabled = cameraPanel.dataset.diagnosticsEnabled === "true";
@@ -171,7 +166,7 @@
   let currentForm = null;
   let pendingFaceImage = "";
   let pendingFaceVerificationToken = "";
-  let pendingLocationRequiresReason = true;
+  let pendingLocationNeedsRetry = true;
   let pendingLocationStatus = "unavailable";
   let pendingClosestWorksite = null;
   let attendanceSubmitting = false;
@@ -719,7 +714,7 @@
       ? ""
       : `Face similarity: ${Number(result.similarity).toFixed(3)}.`;
     pendingLocationStatus = result.location_status || "unavailable";
-    pendingLocationRequiresReason = faceVerified && result.location_requires_reason !== false;
+    pendingLocationNeedsRetry = faceVerified && result.location_requires_reason !== false;
     const authoritativeWorksiteName = result.worksite_name || pendingClosestWorksite?.worksite?.name || "Assigned worksite";
     const authoritativeDistance = result.distance_meters !== null && result.distance_meters !== undefined
       ? Number(result.distance_meters)
@@ -743,21 +738,21 @@
       setGeofenceStatus("unavailable", null, authoritativeRadius, authoritativeWorksiteName, authoritativeAccuracy);
     }
     if (retryGpsButton) retryGpsButton.hidden = true;
-    if (submitLocationExceptionButton) submitLocationExceptionButton.hidden = true;
-    locationCheckResult.className = pendingLocationRequiresReason
+    locationCheckResult.className = pendingLocationNeedsRetry
       ? (pendingLocationStatus === "outside" ? "status status-warning" : "status status-risk")
       : "status status-good";
     if (!faceVerified) {
       locationCheckResult.className = "status status-risk";
       locationCheckResult.textContent = "A successful single-face match is required before attendance can be submitted.";
-    } else if (pendingLocationRequiresReason) {
+    } else if (pendingLocationNeedsRetry) {
       checkResult.classList.add("face-check-location-warning");
       if (retryGpsButton) retryGpsButton.hidden = false;
-      locationCheckResult.textContent = result.location_message || (
+      const locationMessage = result.location_message || (
         pendingLocationStatus === "outside"
           ? "You're outside the approved 100-meter worksite area. Move closer to your assigned worksite to continue."
           : "Unable to access your location. Please enable location permission and try again."
       );
+      locationCheckResult.textContent = `${locationMessage} Time In requires a fresh GPS fix within 100 meters of the assigned worksite.`;
     } else {
       locationCheckResult.textContent = result.location_message
         || `You are within the approved ${authoritativeRadius}-meter worksite radius. You can proceed with attendance.`;
@@ -834,7 +829,7 @@
       body.set(`${currentForm.dataset.action}_accuracy_meters`, currentForm.elements[`${currentForm.dataset.action}_accuracy_meters`].value);
       locationStatus.textContent = locationAvailable
         ? locationStatus.textContent
-        : "GPS unavailable. You can submit an explanation for supervisor review.";
+        : "GPS is unavailable. Attendance requires a fresh device location within the assigned 100-meter geofence.";
       captureStatus.textContent = "Sending captured image for backend verification…";
       const request = fetchJsonWithTimeout("{% url 'portal:attendance_face_preview' %}", {
         method: "POST",
@@ -872,8 +867,12 @@
         setProgress("matching", "Near match — Admin review required", "active");
         setProgress("final", "Pending Admin review", "active");
         setVerificationState("NEAR_MATCH", "This attempt is not verified. Submitting the capture for Admin review.", "active");
-        captureStatus.textContent = "Near match. This attempt is not approved; submitting it for Admin review.";
-        void submitAttendance(pendingFaceImage, pendingFaceVerificationToken);
+        if (pendingLocationNeedsRetry) {
+          captureStatus.textContent = "Near match; attendance cannot be submitted until GPS is verified inside the assigned geofence.";
+        } else {
+          captureStatus.textContent = "Near match. This attempt is not approved; submitting it for Admin review.";
+          void submitAttendance(pendingFaceImage, pendingFaceVerificationToken);
+        }
         return;
       }
       if (result.quality !== "good" || typeof result.verification_token !== "string" || !result.verification_token) {
@@ -901,7 +900,7 @@
         result.distance_meters = Number(result.distance_meters);
       }
       showCheckResult(result);
-      if (result.quality === "good" && pendingLocationRequiresReason) {
+      if (result.quality === "good" && pendingLocationNeedsRetry) {
         if (retryGpsButton) retryGpsButton.hidden = false;
       } else if (result.quality === "good") {
         submitAttendance(pendingFaceImage, pendingFaceVerificationToken);
@@ -934,11 +933,7 @@
     currentForm.querySelector("[name='face_image']").value = faceImage;
     currentForm.querySelector("[name='face_verification_token']").value = verificationToken || "";
     currentForm.elements.notes.value = noteInput.value;
-    const reasonField = currentForm.elements[`${currentForm.dataset.action}_location_reason`];
-    reasonField.value = pendingLocationRequiresReason ? locationReasonInput.value.trim() : "";
-    locationStatus.textContent = pendingLocationRequiresReason
-      ? "Location exception submitted for supervisor review."
-      : "Location verified. Recording attendance...";
+    locationStatus.textContent = "Location verified. Recording attendance...";
     setProgress("final", "Face match passed — submitting attendance", "active");
     try {
       const submitUrl = currentForm.getAttribute("action") || "{% url 'portal:attendance' %}";
@@ -950,14 +945,6 @@
       });
       if (!response.ok) {
         attendanceSubmitting = false;
-        if (result.code === "location_reason_required") {
-          setProgress("final", "Location explanation required", "active");
-          pendingLocationRequiresReason = true;
-          locationReasonInput.value = "";
-          locationReasonDialog.showModal();
-          locationReasonInput.focus();
-          return;
-        }
         checkLabel.textContent = "Attendance could not be recorded";
         checkMessage.textContent = result.error || "Refresh the page and try again.";
         checkResult.className = "face-check-result face-check-poor";
@@ -1238,37 +1225,10 @@
     captureStatus.textContent = "Position your face inside the circle. Verification starts automatically.";
   });
 
-  locationReasonForm.addEventListener("submit", (event) => {
-    event.preventDefault();
-    const reason = locationReasonInput.value.trim();
-    if (reason.length < 10) {
-      locationReasonInput.setCustomValidity("Please enter at least 10 characters explaining this location exception.");
-      locationReasonInput.reportValidity();
-      return;
-    }
-    locationReasonInput.setCustomValidity("");
-    locationReasonDialog.close();
-    cameraStatus.textContent = "Submitting your location exception for supervisor review…";
-    submitAttendance(pendingFaceImage, pendingFaceVerificationToken);
-  });
-
-  locationReasonInput.addEventListener("input", () => locationReasonInput.setCustomValidity(""));
-  document.getElementById("cancel-location-reason").addEventListener("click", () => {
-    locationReasonDialog.close();
-    document.getElementById("retake-face").click();
-  });
-
   retryGpsButton?.addEventListener("click", () => {
     if (!currentForm || !pendingFaceImage || attendanceSubmitting) return;
     checkResult.hidden = true;
     void checkCapturedFrame(pendingFaceImage);
-  });
-
-  submitLocationExceptionButton?.addEventListener("click", () => {
-    if (!currentForm || !pendingFaceImage || attendanceSubmitting) return;
-    locationReasonInput.value = "";
-    locationReasonDialog.showModal();
-    locationReasonInput.focus();
   });
 
   document.getElementById("cancel-face-capture").addEventListener("click", () => {

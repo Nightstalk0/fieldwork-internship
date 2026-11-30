@@ -119,6 +119,24 @@ class PortalWorkflowTests(TestCase):
             created_by=self.company_user,
         )
 
+    def _create_unlinked_intern_worksite(
+        self,
+        intern=None,
+        *,
+        approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
+        is_active=True,
+    ):
+        return WorksiteLocation.objects.create(
+            intern=intern or self.intern,
+            name="Approved intern worksite",
+            address="1 Intern Road",
+            latitude="14.600000",
+            longitude="121.000000",
+            approval_status=approval_status,
+            is_active=is_active,
+            created_by=self.intern_user,
+        )
+
     def _attendance_payload(self, action, **extra):
         return {
             "action": action,
@@ -334,6 +352,141 @@ class PortalWorkflowTests(TestCase):
         self.assertNotContains(response, "Get current location")
         self.assertNotContains(response, 'id="intern-worksite-request-form"')
 
+    def test_approved_unlinked_platform_worksite_is_effective_without_application(self):
+        self._complete_intern_details()
+        worksite = WorksiteLocation.objects.create(
+            intern=self.intern,
+            name="Approved standalone site",
+            address="1 Preserved Road",
+            latitude="14.600000",
+            longitude="121.000000",
+            approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
+            is_active=True,
+        )
+        self.client.force_login(self.intern_user)
+
+        self.assertEqual(list(_worksites_for_attendance(self.intern)), [worksite])
+        self.assertFalse(Application.objects.filter(intern=self.intern).exists())
+        worksite_page = self.client.get(reverse("portal:intern_worksite_registration"))
+        attendance_page = self.client.get(reverse("portal:attendance"))
+
+        self.assertContains(worksite_page, "Approved · Official attendance geofence")
+        self.assertContains(worksite_page, worksite.name)
+        self.assertContains(attendance_page, "Your worksite has been approved.")
+        self.assertNotContains(attendance_page, "Register a worksite")
+        self.assertContains(attendance_page, "Time in unavailable")
+
+    def test_platform_worksite_does_not_require_company_acceptance_or_placement_verification(self):
+        self._complete_intern_details()
+        application = Application.objects.create(
+            intern=self.intern,
+            company=self.company,
+            posting=self.posting,
+            status=Application.Status.SUBMITTED,
+            admin_review_required=True,
+        )
+        worksite = WorksiteLocation.objects.create(
+            intern=self.intern,
+            application=application,
+            name="Admin-approved intern location",
+            address="2 Intern Road",
+            latitude="14.600000",
+            longitude="121.000000",
+            approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
+            is_active=True,
+        )
+
+        self.assertIsNone(application.placement_verified_at)
+        self.assertEqual(list(_worksites_for_attendance(self.intern)), [worksite])
+
+    def test_platform_pending_worksite_is_not_effective_for_attendance(self):
+        self._complete_intern_profile()
+        self._create_unlinked_intern_worksite(
+            approval_status=WorksiteLocation.ApprovalStatus.PENDING,
+            is_active=False,
+        )
+        self.client.force_login(self.intern_user)
+
+        page = self.client.get(reverse("portal:attendance"))
+        response = self.client.post(
+            reverse("portal:attendance"),
+            self._attendance_payload("clock_in"),
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+
+        self.assertFalse(_worksites_for_attendance(self.intern).exists())
+        self.assertContains(page, "Worksite awaiting Admin approval")
+        self.assertContains(page, "awaiting Admin approval")
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["code"], "worksite_required")
+        self.assertFalse(AttendanceLog.objects.filter(intern=self.intern).exists())
+
+    def test_platform_rejected_worksite_is_not_effective_and_shows_correction_status(self):
+        self._complete_intern_profile()
+        self._create_unlinked_intern_worksite(
+            approval_status=WorksiteLocation.ApprovalStatus.REJECTED,
+            is_active=False,
+        )
+        self.client.force_login(self.intern_user)
+
+        page = self.client.get(reverse("portal:attendance"))
+        self.assertFalse(_worksites_for_attendance(self.intern).exists())
+        self.assertContains(page, "Review worksite correction")
+        self.assertContains(page, "rejected your latest worksite submission")
+        self.assertContains(page, "Time in unavailable")
+
+    def test_platform_inactive_approved_worksite_is_not_effective(self):
+        self._complete_intern_profile()
+        self._create_unlinked_intern_worksite(is_active=False)
+        self.client.force_login(self.intern_user)
+
+        page = self.client.get(reverse("portal:attendance"))
+        self.assertFalse(_worksites_for_attendance(self.intern).exists())
+        self.assertContains(page, "Approved worksite inactive")
+        self.assertContains(page, "approved worksite is inactive")
+        self.assertContains(page, "Time in unavailable")
+
+    def test_platform_intern_without_worksite_cannot_time_in(self):
+        self._complete_intern_profile()
+        self.client.force_login(self.intern_user)
+
+        page = self.client.get(reverse("portal:attendance"))
+        response = self.client.post(
+            reverse("portal:attendance"),
+            self._attendance_payload("clock_in"),
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+
+        self.assertContains(page, "Register a worksite")
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["code"], "worksite_required")
+        self.assertFalse(AttendanceLog.objects.filter(intern=self.intern).exists())
+
+    def test_platform_worksite_ambiguity_fails_closed(self):
+        self._complete_intern_profile()
+        self._create_unlinked_intern_worksite()
+        self._create_unlinked_intern_worksite()
+        self.client.force_login(self.intern_user)
+
+        page = self.client.get(reverse("portal:attendance"))
+        self.assertFalse(_worksites_for_attendance(self.intern).exists())
+        self.assertContains(page, "Worksite needs Admin review")
+        self.assertContains(page, "More than one approved active intern worksite")
+
+    def test_platform_worksite_with_invalid_coordinates_is_not_effective(self):
+        self._complete_intern_details()
+        WorksiteLocation.objects.create(
+            intern=self.intern,
+            name="Invalid coordinate worksite",
+            address="3 Intern Road",
+            latitude="91.000000",
+            longitude="121.000000",
+            approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
+            is_active=True,
+        )
+
+        self.assertFalse(_worksites_for_attendance(self.intern).exists())
+
     def test_intern_worksite_page_shows_pending_and_unassigned_states(self):
         self.client.force_login(self.intern_user)
         profile = self.client.get(reverse("portal:profile"))
@@ -387,7 +540,7 @@ class PortalWorkflowTests(TestCase):
         pending_response = self.client.get(reverse("portal:intern_worksite_registration"))
         self.assertContains(
             pending_response,
-            "No approved OJT worksite is on file yet. Submit your worksite details below for Admin review.",
+            "No effective worksite is available yet. Your worksite submission is awaiting Admin approval",
         )
         self.assertContains(pending_response, "Pending Admin Approval")
         self.assertContains(pending_response, pending_site.name)
@@ -475,7 +628,12 @@ class PortalWorkflowTests(TestCase):
                     face_image=self._camera_data_url(),
                 ),
             )
-        self.assertEqual(approved_attendance.status_code, 409)
+        self.assertEqual(approved_attendance.status_code, 200)
+        self.assertEqual(
+            approved_attendance.json()["location_status"],
+            AttendanceFaceCapture.LocationStatus.INSIDE,
+        )
+        self.assertTrue(approved_attendance.json()["verification_token"])
         self.assertFalse(AttendanceLog.objects.filter(intern=self.intern).exists())
 
     def test_intern_and_admin_sidebar_icons_have_consistent_active_states(self):
@@ -790,7 +948,7 @@ class PortalWorkflowTests(TestCase):
         self.assertEqual(worksite.reported_accuracy_meters, 18)
         self.assertEqual(worksite.address, complete_address)
         worksite_page = self.client.get(url)
-        self.assertContains(worksite_page, "No approved OJT worksite is on file yet")
+        self.assertContains(worksite_page, "No effective worksite is available yet")
         self.assertContains(worksite_page, "Pending Admin Approval")
         self.assertContains(worksite_page, complete_address)
 
@@ -1753,11 +1911,6 @@ class PortalWorkflowTests(TestCase):
                 "/coordinator/face-enrollment/",
                 "Face enrollment queue",
             ),
-            (
-                reverse("portal:coordinator_external_worksites"),
-                "/coordinator/external-worksites/",
-                "External worksites",
-            ),
         )
 
         for route, link_path, label in route_expectations:
@@ -1769,6 +1922,9 @@ class PortalWorkflowTests(TestCase):
                     f'href="{link_path}" class="nav-link-active" aria-current="page"',
                 )
                 self.assertContains(response, f"{label}</a>")
+
+        external_worksites = self.client.get(reverse("portal:coordinator_external_worksites"))
+        self.assertRedirects(external_worksites, reverse("portal:worksite_management"))
 
     def test_intern_can_update_external_host_details_later(self):
         form = InternProfileForm(
@@ -2458,7 +2614,7 @@ class PortalWorkflowTests(TestCase):
         self.assertTrue(log.time_in_approved)
 
     def test_attendance_face_preview_rejects_missing_face_enrollment(self):
-        self._enroll_attendance_location()
+        self._create_unlinked_intern_worksite()
         self.client.force_login(self.intern_user)
 
         response = self.client.post(
@@ -2469,6 +2625,86 @@ class PortalWorkflowTests(TestCase):
         self.assertEqual(response.status_code, 403)
         self.assertEqual(response.json()["face_status"], AttendanceLog.FaceCheckStatus.NOT_ENROLLED)
         self.assertIn("Enroll your face", response.json()["error"])
+        page = self.client.get(reverse("portal:attendance"))
+        self.assertContains(page, "Face enrollment needed")
+        self.assertContains(page, "Time in unavailable")
+
+    def test_platform_approved_standalone_worksite_and_current_face_allow_time_in(self):
+        self._complete_intern_profile()
+        self._create_unlinked_intern_worksite()
+        self.client.force_login(self.intern_user)
+
+        page = self.client.get(reverse("portal:attendance"))
+        self.assertContains(page, 'data-action="clock_in"')
+        self.assertNotContains(page, "Time In unavailable")
+        self.assertFalse(Application.objects.filter(intern=self.intern).exists())
+        with patch(
+            "portal.views._attendance_face_check",
+            return_value=(AttendanceLog.FaceCheckStatus.MATCHED, 0.81, b"encrypted time-in"),
+        ):
+            response = self.client.post(
+                reverse("portal:attendance"),
+                self._attendance_payload("clock_in"),
+                HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+            )
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["attendance_status"], "approved")
+        log = AttendanceLog.objects.get(intern=self.intern)
+        self.assertTrue(log.time_in_approved)
+        self.assertEqual(
+            log.face_captures.get(event=AttendanceFaceCapture.Event.TIME_IN).review_status,
+            AttendanceFaceCapture.ReviewStatus.NOT_REQUIRED,
+        )
+
+    def test_outdated_face_consent_is_not_ready_and_blocks_attendance(self):
+        self._complete_intern_profile()
+        enrollment = FaceEnrollment.objects.get(intern=self.intern)
+        enrollment.consent_text_version = "v1"
+        enrollment.save(update_fields=("consent_text_version",))
+        self._enroll_attendance_location()
+        self.client.force_login(self.intern_user)
+
+        profile = self.client.get(reverse("portal:profile"))
+        attendance_page = self.client.get(reverse("portal:attendance"))
+        preview = self.client.post(
+            reverse("portal:attendance_face_preview"),
+            {"action": "clock_in", "face_image": self._camera_data_url()},
+        )
+
+        self.assertContains(profile, "Consent Update Required")
+        self.assertContains(profile, "Updated consent is needed before attendance verification")
+        self.assertContains(profile, "Request Face Re-Registration")
+        self.assertFalse(attendance_page.context["face_ready"])
+        self.assertContains(attendance_page, "Update face consent")
+        self.assertContains(attendance_page, "Time in unavailable")
+        self.assertEqual(preview.status_code, 403)
+        self.assertEqual(preview.json()["face_status"], AttendanceLog.FaceCheckStatus.CONSENT_REQUIRED)
+
+    def test_platform_approved_standalone_worksite_without_gps_cannot_time_in(self):
+        self._complete_intern_profile()
+        self._create_unlinked_intern_worksite()
+        self.client.force_login(self.intern_user)
+
+        response = self.client.post(
+            reverse("portal:attendance"),
+            {"action": "clock_in"},
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["code"], "location_not_verified")
+        self.assertIn("enable location permission", response.json()["error"])
+        self.assertFalse(AttendanceLog.objects.filter(intern=self.intern).exists())
+
+    def test_platform_worksite_cannot_be_used_by_another_intern(self):
+        self._complete_intern_details()
+        self._create_unlinked_intern_worksite()
+        other_user = User.objects.create_user(username="other-platform-intern")
+        other_intern = InternProfile.objects.get(user=other_user)
+
+        self.assertFalse(Application.objects.filter(intern=other_intern).exists())
+        self.assertFalse(_worksites_for_attendance(other_intern).exists())
 
     def test_attendance_face_preview_returns_json_for_invalid_action(self):
         self._complete_intern_profile()
@@ -3288,8 +3524,8 @@ class PortalWorkflowTests(TestCase):
         self.assertContains(response, "Verification starts automatically.")
         self.assertNotContains(response, "Capture and check")
         self.assertContains(response, 'name="face_image"')
-        self.assertContains(response, 'id="location-reason-dialog"')
-        self.assertContains(response, 'minlength="10"')
+        self.assertContains(response, "Time In requires a fresh GPS fix within 100 meters")
+        self.assertNotContains(response, 'id="location-reason-dialog"')
 
     def test_successful_face_matches_inside_worksite_auto_approve_each_event(self):
         self._complete_intern_profile()
@@ -4064,6 +4300,91 @@ class PortalWorkflowTests(TestCase):
         assigned_interns = self.client.get(reverse("portal:company_interns"))
         self.assertContains(assigned_interns, self.intern_user.get_full_name() or self.intern_user.username)
         self.assertContains(assigned_interns, worksite.name)
+
+    def test_admin_placement_approval_links_single_approved_unassigned_intern_worksite(self):
+        application = Application.objects.create(
+            intern=self.intern,
+            company=self.company,
+            status=Application.Status.ACCEPTED,
+            admin_review_required=True,
+        )
+        worksite = WorksiteLocation.objects.create(
+            intern=self.intern,
+            name="Previously approved intern site",
+            address="20 Placement Road",
+            latitude="14.600000",
+            longitude="121.000000",
+            approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
+            is_active=True,
+        )
+        admin = User.objects.create_user(username="placement-link-admin", role=User.Role.COORDINATOR)
+        self.client.force_login(admin)
+
+        response = self.client.post(
+            reverse("portal:admin_placement_approvals"),
+            {"application_id": application.pk, "decision": "approve", "review_reason": "Placement verified."},
+        )
+
+        self.assertRedirects(response, reverse("portal:admin_placement_approvals"))
+        worksite.refresh_from_db()
+        self.assertEqual(worksite.application_id, application.pk)
+        self.assertEqual(_worksites_for_attendance(self.intern).get(), worksite)
+
+    def test_stale_company_assignment_falls_back_to_valid_same_company_worksite(self):
+        application = Application.objects.create(
+            intern=self.intern,
+            company=self.company,
+            posting=self.posting,
+            status=Application.Status.ACCEPTED,
+        )
+        stale_site = WorksiteLocation.objects.create(
+            company=self.company,
+            name="Deactivated assigned site",
+            address="1 Old Road",
+            latitude="14.600000",
+            longitude="121.000000",
+            approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
+            is_active=False,
+        )
+        valid_site = WorksiteLocation.objects.create(
+            company=self.company,
+            name="Current company site",
+            address="2 Current Road",
+            latitude="14.700000",
+            longitude="121.100000",
+            approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
+            is_active=True,
+        )
+        application.assigned_worksite = stale_site
+        application.save(update_fields=("assigned_worksite",))
+
+        self.assertEqual(_worksites_for_attendance(self.intern).get(), valid_site)
+
+    def test_attendance_never_uses_another_companys_assigned_worksite(self):
+        application = Application.objects.create(
+            intern=self.intern,
+            company=self.company,
+            posting=self.posting,
+            status=Application.Status.ACCEPTED,
+        )
+        other_company_user = User.objects.create_user(
+            username="foreign-worksite-company",
+            role=User.Role.COMPANY,
+        )
+        other_company = CompanyProfile.objects.get(user=other_company_user)
+        foreign_site = WorksiteLocation.objects.create(
+            company=other_company,
+            name="Foreign company site",
+            address="9 Foreign Road",
+            latitude="14.600000",
+            longitude="121.000000",
+            approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
+            is_active=True,
+        )
+        application.assigned_worksite = foreign_site
+        application.save(update_fields=("assigned_worksite",))
+
+        self.assertFalse(_worksites_for_attendance(self.intern).exists())
 
     def test_admin_approved_placement_without_company_worksite_allows_manual_request(self):
         application = Application.objects.create(
