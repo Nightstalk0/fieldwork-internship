@@ -302,7 +302,8 @@ class PortalWorkflowTests(TestCase):
         self.assertContains(profile, 'name="resume"')
         self.assertNotContains(profile, "OJT worksite location")
         self.assertNotContains(profile, "intern-worksite-request-form")
-        self.assertNotContains(profile, worksite.address)
+        self.assertContains(profile, worksite.address)
+        self.assertContains(profile, "Effective OJT worksite")
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Assigned Host Company")
         self.assertContains(response, worksite.name)
@@ -461,8 +462,8 @@ class PortalWorkflowTests(TestCase):
                     face_image=self._camera_data_url(),
                 ),
             )
-        self.assertEqual(approved_attendance.status_code, 200)
-        self.assertEqual(approved_attendance.json()["location_status"], AttendanceFaceCapture.LocationStatus.INSIDE)
+        self.assertEqual(approved_attendance.status_code, 409)
+        self.assertFalse(AttendanceLog.objects.filter(intern=self.intern).exists())
 
     def test_intern_and_admin_sidebar_icons_have_consistent_active_states(self):
         map_pin = '<path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"/>'
@@ -550,7 +551,7 @@ class PortalWorkflowTests(TestCase):
         self.assertEqual(admin_site.approval_status, WorksiteLocation.ApprovalStatus.APPROVED)
         self.assertTrue(admin_site.is_active)
 
-    def test_intern_submission_is_hidden_until_approval_and_used_for_attendance(self):
+    def test_intern_submission_is_preserved_but_company_worksite_remains_effective(self):
         application = Application.objects.create(
             intern=self.intern,
             posting=self.posting,
@@ -633,14 +634,18 @@ class PortalWorkflowTests(TestCase):
                 reverse("portal:attendance"),
                 self._attendance_payload(
                     "clock_in",
-                    clock_in_latitude="14.700000",
-                    clock_in_longitude="121.100000",
+                    clock_in_latitude="14.600000",
+                    clock_in_longitude="121.000000",
                 ),
             )
         self.assertRedirects(attendance, reverse("portal:attendance"))
         log = AttendanceLog.objects.get(intern=self.intern)
         self.assertTrue(log.time_in_approved)
         self.assertEqual(log.clock_in_distance_meters, 0)
+        replacement.refresh_from_db()
+        self.assertEqual(replacement.address, "20 New Road, Tanauan, Batangas")
+        self.assertEqual(replacement.approval_status, WorksiteLocation.ApprovalStatus.APPROVED)
+        self.assertTrue(replacement.is_active)
 
     def test_admin_worksite_form_uses_openstreetmap_without_google_maps(self):
         self.client.force_login(self.company_user)
@@ -3754,6 +3759,77 @@ class PortalWorkflowTests(TestCase):
         self.assertEqual(search.context["company_page"].paginator.count, 1)
         self.assertEqual(detail.status_code, 200)
         self.assertContains(detail, "Not provided")
+
+    def test_company_profiles_and_directory_distinguish_approved_worksites(self):
+        approved_user = User.objects.create_user(
+            username="directory-approved-worksite-company",
+            password="Safe-example-Password-927!",
+            role=User.Role.COMPANY,
+        )
+        approved_company = CompanyProfile.objects.get(user=approved_user)
+        approved_company.organization = "Approved Worksite Company"
+        approved_company.company_name = approved_company.organization
+        approved_company.verified = True
+        approved_company.save()
+        WorksiteLocation.objects.create(
+            company=approved_company,
+            name="Approved Office",
+            address="Approved Road",
+            latitude="14.600000",
+            longitude="121.000000",
+            approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
+            is_active=True,
+        )
+        WorksiteLocation.objects.create(
+            company=self.company,
+            name="Pending Office",
+            address="Pending Road",
+            latitude="14.600000",
+            longitude="121.000000",
+            approval_status=WorksiteLocation.ApprovalStatus.PENDING,
+            is_active=False,
+        )
+        self.client.force_login(self.intern_user)
+
+        directory = self.client.get(reverse("portal:company_directory"))
+        approved_profile = self.client.get(reverse("portal:company_detail", args=(approved_company.pk,)))
+        pending_profile = self.client.get(reverse("portal:company_detail", args=(self.company.pk,)))
+
+        self.assertEqual(directory.status_code, 200)
+        self.assertContains(directory, "Approved OJT worksite available")
+        self.assertContains(directory, "No approved OJT worksite listed")
+        self.assertEqual(approved_profile.status_code, 200)
+        self.assertContains(approved_profile, "Approved Road")
+        self.assertContains(pending_profile, "Not yet available")
+
+    def test_company_directory_shows_empty_state_when_no_companies_are_eligible(self):
+        self.company.verified = False
+        self.company.save(update_fields=("verified",))
+        self.client.force_login(self.intern_user)
+
+        response = self.client.get(reverse("portal:company_directory"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["company_page"].paginator.count, 0)
+        self.assertContains(response, "No verified companies found")
+
+    def test_company_page_failures_log_safe_diagnostics_and_preserve_500(self):
+        self.client.force_login(self.intern_user)
+        self.client.raise_request_exception = False
+        company_profile_url = reverse("portal:company_detail", args=(self.company.pk,))
+
+        for url, view_name in (
+            (reverse("portal:company_directory"), "company_directory"),
+            (company_profile_url, "company_detail"),
+        ):
+            with self.subTest(view=view_name):
+                with patch("portal.views.render", side_effect=RuntimeError("private request detail")):
+                    with self.assertLogs("portal.views", level="ERROR") as captured:
+                        response = self.client.get(url)
+                self.assertEqual(response.status_code, 500)
+                self.assertIn(view_name, " ".join(captured.output))
+                self.assertIn("RuntimeError", " ".join(captured.output))
+                self.assertNotIn("private request detail", " ".join(captured.output))
 
     def test_company_rejection_requires_reason_and_stays_company_scoped(self):
         application = Application.objects.create(intern=self.intern, posting=self.posting)

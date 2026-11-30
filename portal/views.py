@@ -2,6 +2,7 @@ import csv
 import hashlib
 import logging
 import mimetypes
+import traceback
 from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 from functools import wraps
@@ -53,6 +54,35 @@ from ml_engine.face_recognition import (
 
 OJT_TARGET_HOURS = 120
 LOGGER = logging.getLogger(__name__)
+
+
+def _log_company_view_failure(view_name, exc):
+    """Log code locations and exception class without request or record data."""
+    frames = traceback.extract_tb(exc.__traceback__)[-8:]
+    locations = ",".join(
+        f"{Path(frame.filename).name}:{frame.lineno}:{frame.name}"
+        for frame in frames
+    )
+    LOGGER.error(
+        "Company page request failed: view=%s exception_type=%s frames=%s",
+        view_name,
+        type(exc).__name__,
+        locations,
+    )
+
+
+def log_company_view_failures(view_name):
+    """Add privacy-safe diagnostics while allowing Django to return its 500."""
+    def decorator(view):
+        @wraps(view)
+        def wrapped(*args, **kwargs):
+            try:
+                return view(*args, **kwargs)
+            except Exception as exc:
+                _log_company_view_failure(view_name, exc)
+                raise
+        return wrapped
+    return decorator
 
 
 def _approved_hours_by_intern(intern_ids):
@@ -1436,6 +1466,7 @@ def _face_embedding_is_duplicate(intern, new_embedding):
 
 
 @role_required(User.Role.INTERN)
+@log_company_view_failures("company_directory")
 def company_directory(request):
     approved_company_worksites = WorksiteLocation.objects.filter(
         company_id=OuterRef("pk"),
@@ -1481,6 +1512,7 @@ def company_directory(request):
 
 
 @role_required(User.Role.INTERN)
+@log_company_view_failures("company_detail")
 def company_detail(request, company_id):
     company = get_object_or_404(
         CompanyProfile.objects.select_related("user").annotate(
