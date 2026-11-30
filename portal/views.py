@@ -402,8 +402,10 @@ def _intern_profile_context(intern, *, form=None):
             if latest_face_submission.status == FaceEnrollmentSubmission.Status.RETAKE_REQUESTED
             else "Rejected"
         )
-    elif enrollment:
+    elif enrollment and enrollment.consent_text_version == FACE_CONSENT_VERSION:
         face_status = "Enrolled / Approved"
+    elif enrollment:
+        face_status = "Consent Update Required"
     else:
         face_status = "Not Enrolled"
     can_submit_face = not face_submission_pending and not (
@@ -436,24 +438,16 @@ def _intern_profile_context(intern, *, form=None):
 
 
 def _intern_worksite_context(intern, *, worksite_form=None):
-    accepted_applications = Application.objects.active_placements().filter(intern=intern)
     approved_intern_worksites = list(intern.attendance_worksites.filter(
-        is_active=True,
         approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
-    ).filter(
-        Q(application__in=accepted_applications)
-        if accepted_applications.exists()
-        else Q(application__isnull=True)
-    ).select_related("company", "application__company")
-        .order_by("name", "pk")
+    ).select_related("company", "application__company").order_by("-created_at", "-pk")
     )
     approved_worksites = list(_worksites_for_attendance(intern))
-    company_worksite_is_effective = bool(approved_worksites and approved_worksites[0].company_id)
-    previous_intern_worksites = (
-        approved_intern_worksites
-        if company_worksite_is_effective or not approved_worksites
-        else [site for site in approved_intern_worksites if site.pk not in {w.pk for w in approved_worksites}]
-    )
+    effective_worksite_ids = {worksite.pk for worksite in approved_worksites}
+    previous_intern_worksites = [
+        worksite for worksite in approved_intern_worksites
+        if worksite.pk not in effective_worksite_ids
+    ]
     assigned_company_worksites = [site for site in approved_worksites if site.company_id]
     pending_intern_worksite = intern.attendance_worksites.filter(
         approval_status=WorksiteLocation.ApprovalStatus.PENDING,
@@ -462,7 +456,10 @@ def _intern_worksite_context(intern, *, worksite_form=None):
         approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
         is_active=False,
     ).order_by("-created_at", "-pk").first()
-    has_active_approved_worksite = any(worksite.is_active for worksite in approved_worksites)
+    has_active_approved_worksite = (
+        any(worksite.is_active for worksite in approved_intern_worksites)
+        or any(worksite.is_active for worksite in approved_worksites)
+    )
     latest_submission_needs_action = latest_worksite_submission is not None and (
         latest_worksite_submission.approval_status
         in (
@@ -482,9 +479,67 @@ def _intern_worksite_context(intern, *, worksite_form=None):
         "previous_intern_worksites": previous_intern_worksites,
         "pending_intern_worksite": pending_intern_worksite,
         "latest_worksite_submission": latest_worksite_submission,
+        "worksite_readiness": _worksite_readiness(intern, approved_worksites),
         "submission_locked": submission_locked,
         "can_submit_worksite": can_submit_worksite,
         "gps_max_accuracy_meters": settings.GPS_MAX_ACCURACY_METERS,
+    }
+
+
+def _worksite_readiness(intern, effective_worksites):
+    if effective_worksites:
+        return {
+            "status": "approved",
+            "message": (
+                "Your worksite has been approved. Complete the required attendance verification "
+                "steps, including face verification and a fresh GPS fix within 100 meters, to Time In."
+            ),
+        }
+
+    submissions = intern.attendance_worksites.order_by("-created_at", "-pk")
+    if submissions.filter(approval_status=WorksiteLocation.ApprovalStatus.PENDING).exists():
+        return {
+            "status": "pending",
+            "message": "Your worksite submission is awaiting Admin approval and cannot be used for attendance yet.",
+        }
+
+    latest_submission = submissions.first()
+    if (
+        latest_submission
+        and latest_submission.approval_status
+        in (
+            WorksiteLocation.ApprovalStatus.REJECTED,
+            WorksiteLocation.ApprovalStatus.RESUBMISSION_REQUESTED,
+        )
+    ):
+        return {
+            "status": "rejected",
+            "message": "Admin requested a correction or rejected your latest worksite submission. Review the instructions before resubmitting.",
+        }
+
+    approved_worksites = submissions.filter(approval_status=WorksiteLocation.ApprovalStatus.APPROVED)
+    if approved_worksites.filter(is_active=True).exists():
+        if approved_worksites.filter(is_active=True).count() > 1:
+            message = (
+                "More than one approved active intern worksite is on file. Contact Admin to resolve "
+                "the duplicate locations before attendance can use one."
+            )
+        else:
+            message = (
+                "An approved active worksite is on file, but it is not eligible for attendance. "
+                "Contact Admin to review its ownership or placement association."
+            )
+        return {"status": "review", "message": message}
+
+    if approved_worksites.exists():
+        return {
+            "status": "inactive",
+            "message": "Your approved worksite is inactive and cannot be used for attendance. Contact Admin to review or reactivate it.",
+        }
+
+    return {
+        "status": "missing",
+        "message": "No worksite has been submitted. Submit your OJT worksite for Admin approval before using attendance.",
     }
 
 
@@ -1454,11 +1509,13 @@ def admin_placement_approvals(request):
                     "placement_verified_at", "placement_verified_by", "admin_review_reason", "updated_at",
                 ))
                 assigned_worksite = _assign_company_worksite_to_application(application)
+                effective_worksite = assigned_worksite or _associate_approved_intern_worksite(application)
                 audit(
                     request.user,
                     "placement.approved_by_admin",
                     application,
                     assigned_worksite_id=assigned_worksite.pk if assigned_worksite else None,
+                    effective_worksite_id=effective_worksite.pk if effective_worksite else None,
                 )
                 messages.success(request, "The Company placement was approved.")
         return redirect("portal:admin_placement_approvals")
@@ -1847,6 +1904,10 @@ def _worksites_for_attendance(intern):
     locations = WorksiteLocation.objects.filter(
         is_active=True,
         approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
+        latitude__gte=-90,
+        latitude__lte=90,
+        longitude__gte=-180,
+        longitude__lte=180,
     ).select_related("company", "application__company", "application__posting")
     active_application = Application.objects.active_placements().filter(
         intern=intern,
@@ -1862,27 +1923,38 @@ def _worksites_for_attendance(intern):
             )
             if assigned.exists():
                 return assigned[:1]
-            return locations.none()
         company_site = locations.filter(
             company_id=active_application.company_id,
             intern__isnull=True,
         ).order_by("created_at", "pk").first()
         if company_site:
             return locations.filter(pk=company_site.pk)[:1]
-        return locations.filter(
+        eligible_intern_worksites = locations.filter(
             intern=intern,
-            application=active_application,
-        ).order_by("-reviewed_at", "-created_at", "-pk")[:1]
+            company__isnull=True,
+        ).filter(
+            Q(application__isnull=True) | Q(application__intern=intern),
+        ).order_by("-reviewed_at", "-created_at", "-pk")
+        candidates = list(eligible_intern_worksites[:2])
+        return locations.filter(pk=candidates[0].pk) if len(candidates) == 1 else locations.none()
     if Application.objects.filter(intern=intern, status=Application.Status.ACCEPTED).exists():
-        # Company acceptance awaits Admin verification; no worksite may be used
-        # for attendance during that stage.
-        return locations.none()
+        if intern.placement_type == InternProfile.PlacementType.EXTERNAL:
+            return locations.none()
     if intern.placement_type == InternProfile.PlacementType.EXTERNAL:
         return locations.filter(
             company__isnull=True,
             intern=intern,
             application__isnull=True,
         ).order_by("-reviewed_at", "-created_at", "-pk")[:1]
+    if intern.placement_type == InternProfile.PlacementType.PLATFORM:
+        eligible_intern_worksites = locations.filter(
+            company__isnull=True,
+            intern=intern,
+        ).filter(
+            Q(application__isnull=True) | Q(application__intern=intern),
+        ).order_by("-reviewed_at", "-created_at", "-pk")
+        candidates = list(eligible_intern_worksites[:2])
+        return locations.filter(pk=candidates[0].pk) if len(candidates) == 1 else locations.none()
     return locations.none()
 
 
@@ -1916,6 +1988,29 @@ def _assign_company_worksite_to_application(application, worksite=None):
         return None
     application.assigned_worksite = worksite
     application.save(update_fields=("assigned_worksite", "updated_at"))
+    return worksite
+
+
+def _associate_approved_intern_worksite(application):
+    if (
+        not application.placement_approved
+        or application.intern.placement_type != InternProfile.PlacementType.PLATFORM
+    ):
+        return None
+    candidates = list(
+        WorksiteLocation.objects.select_for_update().filter(
+            intern_id=application.intern_id,
+            company__isnull=True,
+            application__isnull=True,
+            is_active=True,
+            approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
+        ).order_by("-reviewed_at", "-created_at", "-pk")[:2]
+    )
+    if len(candidates) != 1:
+        return None
+    worksite = candidates[0]
+    worksite.application = application
+    worksite.save(update_fields=("application",))
     return worksite
 
 
@@ -2712,6 +2807,26 @@ def attendance(request):
         elif intern.placement_type == InternProfile.PlacementType.EXTERNAL:
             assigned_company_name = intern.external_host or ""
     face_enrollment = FaceEnrollment.objects.filter(intern=intern).first()
+    face_enrollment_current = (
+        face_enrollment is not None
+        and face_enrollment.consent_text_version == FACE_CONSENT_VERSION
+    )
+    latest_face_submission = intern.face_enrollment_submissions.first()
+    if face_enrollment_current:
+        face_readiness_status = "Face Ready"
+        face_readiness_message = "Your approved face enrollment and consent are current."
+    elif face_enrollment is not None:
+        face_readiness_status = "Update face consent"
+        face_readiness_message = (
+            "Your existing face enrollment uses outdated consent. Request an authorized re-enrollment "
+            "and wait for Admin approval before using attendance."
+        )
+    elif latest_face_submission and latest_face_submission.status == FaceEnrollmentSubmission.Status.PENDING:
+        face_readiness_status = "Face enrollment pending Admin review"
+        face_readiness_message = "Your face enrollment is awaiting Admin approval."
+    else:
+        face_readiness_status = "Face enrollment needed"
+        face_readiness_message = "Complete face enrollment and wait for Admin approval before using attendance."
     dtr_context = _dtr_breakdown_context(intern, request.GET.get("period", "all"))
     pending_face_events = set()
     if today_log:
@@ -2724,6 +2839,7 @@ def attendance(request):
         "today_log": today_log,
         "today": today,
         "location_enrolled": bool(worksite_rows),
+        "worksite_readiness": _worksite_readiness(intern, worksite_rows),
         "worksite_locations": worksite_rows,
         "primary_worksite": primary_worksite,
         "assigned_company_name": assigned_company_name,
@@ -2737,10 +2853,9 @@ def attendance(request):
             }
             for worksite in worksite_rows
         ],
-        "face_ready": (
-            face_enrollment is not None
-            and face_enrollment.consent_text_version == FACE_CONSENT_VERSION
-        ),
+        "face_ready": face_enrollment_current,
+        "face_readiness_status": face_readiness_status,
+        "face_readiness_message": face_readiness_message,
         "face_capture_diagnostics": settings.FACE_CAPTURE_DIAGNOSTICS,
         "pending_worksite_request": intern.attendance_worksites.filter(
             approval_status=WorksiteLocation.ApprovalStatus.PENDING,

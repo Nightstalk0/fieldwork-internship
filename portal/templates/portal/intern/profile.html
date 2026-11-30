@@ -23,7 +23,7 @@
     {% else %}
     <p class="status status-risk">Updated consent is needed before attendance verification.</p>
     {% endif %}
-    {% if face_status != 'Enrolled / Approved' %}
+    {% if face_enrollment_current and face_status != 'Enrolled / Approved' %}
     <p class="muted">Your existing approved face remains in use until a replacement is approved.</p>
     {% endif %}
   {% endif %}
@@ -115,6 +115,10 @@
   <p class="form-footnote">Face matching verifies identity, not liveness.</p>
   {% elif face_status == 'Pending Admin Review' %}
   <p class="muted">Your face submission is locked while Admin reviews it. A new submission is allowed only after rejection or an Admin retake request.</p>
+  {% elif face_enrollment_current %}
+  <p class="muted">Your face is already enrolled and ready for attendance. A replacement can be submitted only after an authorized re-enrollment request.</p>
+  {% elif face_enrollment %}
+  <p class="status status-risk">Attendance is blocked until an authorized replacement enrollment with current consent is approved.</p>
   {% endif %}
 </section>
 {% endblock %}
