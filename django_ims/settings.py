@@ -150,53 +150,6 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 LOGIN_URL = "accounts:login"
 LOGIN_REDIRECT_URL = "portal:dashboard"
 LOGOUT_REDIRECT_URL = "accounts:login"
-DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL", "internship@example.com")
-EMAIL_PROVIDER = os.getenv("EMAIL_PROVIDER", "").strip().lower()
-RESEND_API_KEY = os.getenv("RESEND_API_KEY", "").strip()
-GOOGLE_APPS_SCRIPT_URL = os.getenv("GOOGLE_APPS_SCRIPT_URL", "").strip()
-GOOGLE_APPS_SCRIPT_SECRET = os.getenv("GOOGLE_APPS_SCRIPT_SECRET", "").strip()
-BREVO_API_KEY = os.getenv("BREVO_API_KEY", "").strip()
-EMAIL_HOST = os.getenv("EMAIL_HOST", "")
-try:
-    EMAIL_PORT = int(os.getenv("EMAIL_PORT", "587"))
-    EMAIL_TIMEOUT = int(os.getenv("EMAIL_TIMEOUT", "10"))
-except ValueError as exc:
-    raise ImproperlyConfigured("EMAIL_PORT and EMAIL_TIMEOUT must be positive integers.") from exc
-if EMAIL_PORT < 1 or EMAIL_TIMEOUT < 1:
-    raise ImproperlyConfigured("EMAIL_PORT and EMAIL_TIMEOUT must be positive integers.")
-EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER", "")
-EMAIL_HOST_PASSWORD = os.getenv("EMAIL_HOST_PASSWORD", "")
-EMAIL_USE_SSL = os.getenv("EMAIL_USE_SSL", "false").lower() in {"1", "true", "yes"}
-EMAIL_USE_TLS = (
-    False
-    if EMAIL_USE_SSL
-    else os.getenv("EMAIL_USE_TLS", "true").lower() in {"1", "true", "yes"}
-)
-explicit_email_backend = os.getenv("EMAIL_BACKEND", "").strip()
-if explicit_email_backend:
-    EMAIL_BACKEND = explicit_email_backend
-elif EMAIL_PROVIDER == "google_apps_script":
-    EMAIL_BACKEND = "accounts.email_backends.GoogleAppsScriptEmailBackend"
-elif EMAIL_PROVIDER == "resend" or (not EMAIL_PROVIDER and RESEND_API_KEY):
-    EMAIL_BACKEND = "accounts.email_backends.ResendEmailBackend"
-elif EMAIL_PROVIDER == "brevo" or (not EMAIL_PROVIDER and BREVO_API_KEY):
-    EMAIL_BACKEND = "accounts.email_backends.BrevoEmailBackend"
-elif EMAIL_PROVIDER == "smtp" or (DEBUG and EMAIL_HOST):
-    EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
-elif DEBUG:
-    EMAIL_BACKEND = "django.core.mail.backends.locmem.EmailBackend"
-else:
-    EMAIL_BACKEND = "accounts.email_backends.ResendEmailBackend"
-EMAIL_DELIVERY_CONFIGURED = bool(
-    (
-        EMAIL_BACKEND == "accounts.email_backends.GoogleAppsScriptEmailBackend"
-        and GOOGLE_APPS_SCRIPT_URL
-        and GOOGLE_APPS_SCRIPT_SECRET
-    )
-    or (EMAIL_BACKEND == "accounts.email_backends.ResendEmailBackend" and RESEND_API_KEY)
-    or (EMAIL_BACKEND == "accounts.email_backends.BrevoEmailBackend" and BREVO_API_KEY)
-    or (EMAIL_BACKEND == "django.core.mail.backends.smtp.EmailBackend" and EMAIL_HOST)
-)
 CAPTCHA_ENABLED = os.getenv("CAPTCHA_ENABLED", "false").lower() in {"1", "true", "yes"}
 FILE_UPLOAD_MAX_MEMORY_SIZE = 10 * 1024 * 1024
 DATA_UPLOAD_MAX_MEMORY_SIZE = 12 * 1024 * 1024

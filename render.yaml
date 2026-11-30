@@ -21,15 +21,3 @@ services:
         sync: false
       - key: DATABASE_URL
         sync: false
-      - key: DEFAULT_FROM_EMAIL
-        sync: false
-      - key: EMAIL_PROVIDER
-        value: google_apps_script
-      - key: GOOGLE_APPS_SCRIPT_URL
-        value: https://script.google.com/macros/s/AKfycbxpzHKNtF2sNItjM_VHeV9Z8qaF3FmtJCcr4DvEZBT690d085cHhf3Wyo4b2HtlPAPo/exec
-      - key: GOOGLE_APPS_SCRIPT_SECRET
-        sync: false
-      - key: BREVO_API_KEY
-        sync: false
-      - key: RESEND_API_KEY
-        sync: false
