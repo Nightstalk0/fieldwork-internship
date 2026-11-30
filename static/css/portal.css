@@ -122,9 +122,32 @@ button, input, select, textarea { font: inherit; }
 .brand-copy strong { font-family: var(--font-heading); color: var(--forest); font-size: .86rem; font-weight: 800; letter-spacing: .09em; }
 .brand-copy small { margin-top: .2rem; color: var(--muted); font-size: .68rem; font-weight: 600; }
 
-.sidebar-content { min-height: 0; display: flex; flex: 1; flex-direction: column; padding-top: .375rem; }
-.main-nav { display: grid; align-content: start; gap: .25rem; min-width: 0; }
+.sidebar-content { min-height: 0; display: flex; flex: 1; flex-direction: column; padding-top: .375rem; overflow: hidden; }
+.main-nav {
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  flex: 1 1 auto;
+  align-content: start;
+  gap: .25rem;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+  scroll-behavior: smooth;
+}
 .is-admin .main-nav { gap: .3rem; }
+.nav-section-label {
+  margin: .85rem .75rem .2rem;
+  color: var(--muted);
+  font-size: .66rem;
+  font-weight: 800;
+  letter-spacing: .1em;
+  line-height: 1.2;
+  text-transform: uppercase;
+}
+.nav-section-label:first-child { margin-top: .25rem; }
 .main-nav a {
   width: 100%;
   min-width: 0;
@@ -139,9 +162,10 @@ button, input, select, textarea { font: inherit; }
   text-decoration: none;
   font-size: .92rem;
   font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow: visible;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
   transition: background-color .18s ease, color .18s ease, border-color .18s ease, box-shadow .18s ease;
 }
 .main-nav a:hover, .main-nav a:focus-visible { color: var(--forest); background: var(--surface-plum); }
@@ -1172,8 +1196,12 @@ input:focus, select:focus, textarea:focus { outline: .1875rem solid rgba(72, 38,
     padding: calc(.45rem + env(safe-area-inset-top, 0px)) .875rem .45rem;
     border-right: 0;
     border-bottom: .0625rem solid var(--line);
+    backdrop-filter: none;
     z-index: 30;
   }
+  /* Keep the drawer's parent above the backdrop: child z-index values cannot
+     escape the sticky header's stacking context. */
+  .topbar.sidebar.menu-open { z-index: 50; }
   .sidebar-brand-row { width: 100%; padding: 0; margin-bottom: 0; border-bottom: 0; gap: .625rem; }
   .topbar .brand-logo { width: 34px; height: 34px; flex: 0 0 34px; }
   .topbar .brand-copy strong { font-size: .82rem; }
@@ -1200,7 +1228,7 @@ input:focus, select:focus, textarea:focus { outline: .1875rem solid rgba(72, 38,
   .menu-toggle-bars span { width: 1.05rem; height: .125rem; display: block; border-radius: 1rem; background: currentColor; }
   .sidebar-content {
     position: fixed;
-    z-index: 40;
+    z-index: 1;
     inset: 0 auto 0 0;
     width: min(20rem, 85vw);
     max-height: 100dvh;
@@ -1213,14 +1241,14 @@ input:focus, select:focus, textarea:focus { outline: .1875rem solid rgba(72, 38,
     box-shadow: var(--shadow-hover);
     transform: translateX(-105%);
     transition: transform .22s ease;
-    overflow-y: auto;
+    overflow: hidden;
     overscroll-behavior: contain;
   }
   .topbar.menu-open .sidebar-content { transform: translateX(0); }
   .mobile-drawer-header {
-    position: sticky;
-    top: 0;
+    position: relative;
     z-index: 2;
+    flex: 0 0 auto;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -1242,10 +1270,21 @@ input:focus, select:focus, textarea:focus { outline: .1875rem solid rgba(72, 38,
     cursor: pointer;
   }
   .drawer-close:hover, .drawer-close:focus-visible { background: var(--primary-light); color: var(--primary); border-color: var(--primary); }
-  .main-nav { flex: 1 0 auto; padding: .625rem .875rem; overflow-y: visible; }
+  .main-nav {
+    min-height: 0;
+    flex: 1 1 auto;
+    padding: .625rem .875rem;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-strong) transparent;
+    -webkit-overflow-scrolling: touch;
+  }
+  .nav-section-label { margin-top: .75rem; }
   .main-nav a { min-height: 2.65rem; padding: .45rem .75rem; font-size: .92rem; }
   .user-menu { flex: 0 0 auto; padding: .75rem .875rem calc(.875rem + env(safe-area-inset-bottom, 0px)); background: var(--surface-soft); }
-  .sidebar-backdrop { position: fixed; z-index: 35; inset: 0; width: 100%; display: block; padding: 0; border: 0; background: rgba(37, 33, 40, .48); backdrop-filter: blur(2px); opacity: 0; pointer-events: none; transition: opacity .2s ease; }
+  .sidebar-backdrop { position: fixed; z-index: 40; inset: 0; width: 100%; display: block; padding: 0; border: 0; background: rgba(37, 33, 40, .48); opacity: 0; pointer-events: none; transition: opacity .2s ease; }
   .topbar.menu-open ~ .sidebar-backdrop { opacity: 1; pointer-events: auto; }
   .is-authenticated .app-main { width: 100%; height: auto; min-height: calc(100dvh - 3.5rem); margin: 0; overflow: visible; }
   .portal-header { display: none; }

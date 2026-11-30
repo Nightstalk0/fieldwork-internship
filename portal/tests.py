@@ -126,6 +126,58 @@ class PortalWorkflowTests(TestCase):
             **extra,
         }
 
+    def test_mobile_drawer_renders_complete_intern_navigation_without_privileged_links(self):
+        self.client.force_login(self.intern_user)
+
+        response = self.client.get(reverse("portal:intern_dashboard"))
+
+        self.assertContains(response, 'id="sidebar-content" aria-hidden="true" inert')
+        for route_name in (
+            "intern_dashboard", "postings", "attendance", "daily_report",
+            "intern_worksite_registration", "intern_face_enrollment", "accreditation", "profile",
+        ):
+            self.assertContains(response, reverse(f"portal:{route_name}"))
+        self.assertNotContains(response, reverse("portal:coordinator_users"))
+        self.assertNotContains(response, reverse("portal:company_profile"))
+        self.assertContains(response, "Home")
+        self.assertContains(response, "Attendance")
+        self.assertContains(response, "Reports")
+        self.assertContains(response, "Worksite")
+        self.assertContains(response, "Profile")
+
+    def test_mobile_drawer_renders_company_navigation_without_admin_links(self):
+        self.client.force_login(self.company_user)
+
+        response = self.client.get(reverse("portal:company_dashboard"))
+
+        for route_name in (
+            "company_dashboard", "applicant_screening", "company_applications", "posting_create",
+            "company_dtr_queue", "company_dtr_summary", "company_attendance_history", "company_daily_reports",
+            "company_scorecards", "company_worksites", "company_profile",
+        ):
+            self.assertContains(response, reverse(f"portal:{route_name}"))
+        self.assertNotContains(response, reverse("portal:coordinator_users"))
+        self.assertNotContains(response, reverse("portal:admin_approvals"))
+
+    def test_mobile_drawer_renders_admin_navigation_without_company_shortcuts(self):
+        admin = User.objects.create_user(
+            username="drawer-admin",
+            password="Safe-example-Password-927!",
+            role=User.Role.COORDINATOR,
+        )
+        self.client.force_login(admin)
+
+        response = self.client.get(reverse("portal:coordinator_dashboard"))
+
+        for route_name in (
+            "coordinator_dashboard", "admin_verify", "coordinator_users", "admin_approvals",
+            "admin_face_approvals", "coordinator_face_enrollment", "dtr_queue",
+            "coordinator_daily_reports", "coordinator_dtr_summary", "worksite_management", "coordinator_external_worksites",
+            "admin_daily_reports", "scorecards", "analytics", "admin_audit",
+        ):
+            self.assertContains(response, reverse(f"portal:{route_name}"))
+        self.assertNotContains(response, reverse("portal:company_profile"))
+
     def test_company_dashboard_focuses_on_attendance_and_worksites(self):
         Application.objects.create(intern=self.intern, posting=self.posting)
         self.client.force_login(self.company_user)
