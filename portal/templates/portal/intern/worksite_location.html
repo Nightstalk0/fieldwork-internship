@@ -8,7 +8,7 @@
     {% for worksite in intern_worksites %}
     <article class="weekly-report-entry">
       <p class="status status-good">Approved · Official attendance geofence</p>
-      <p><strong>{% if worksite.application_id %}{{ worksite.application.company.company_name|default:worksite.application.company.organization }} · {% endif %}{{ worksite.name }}</strong></p>
+      <p><strong>{% if worksite.company_id %}{{ worksite.company.company_name|default:worksite.company.organization }} · {% elif worksite.application_id %}{{ worksite.application.company.company_name|default:worksite.application.company.organization }} · {% endif %}{{ worksite.name }}</strong></p>
       <p>{{ worksite.address }}</p>
       <p class="muted">Approved location status: {{ worksite.get_approval_status_display }} · Official attendance geofence radius: {{ worksite.radius_meters }} m</p>
       <p class="muted">Coordinates: {{ worksite.latitude }}, {{ worksite.longitude }}{% if worksite.reported_accuracy_meters %} · Reported setup accuracy: ±{{ worksite.reported_accuracy_meters }} m{% endif %}</p>
@@ -25,6 +25,13 @@
     <p class="muted">This approved location is locked. Contact Admin if it needs correction or replacement.</p>
   {% else %}
     <p class="status status-neutral">No approved OJT worksite is on file yet. Submit your worksite details below for Admin review.</p>
+  {% endif %}
+  {% if previous_intern_worksites %}
+  <details class="panel previous-worksite-records">
+    <summary>Preserved Intern-submitted worksite record{{ previous_intern_worksites|pluralize }}</summary>
+    <p class="muted">These records are kept for history. Only the worksite identified as effective for attendance is used for geofence checks.</p>
+    {% for worksite in previous_intern_worksites %}<article class="weekly-report-entry"><p><strong>{{ worksite.name }}</strong> · {{ worksite.get_approval_status_display }}</p><p>{{ worksite.address }}</p><p class="muted">Submitted {{ worksite.created_at|date:"M j, Y H:i" }} · Coordinates: {{ worksite.latitude }}, {{ worksite.longitude }}</p></article>{% endfor %}
+  </details>
   {% endif %}
   {% if pending_intern_worksite %}
   <article class="weekly-report-entry">

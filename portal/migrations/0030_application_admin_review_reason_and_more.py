@@ -2,6 +2,7 @@
 
 import django.db.models.deletion
 from django.conf import settings
+from django.db.models import Q
 from django.db import migrations, models
 
 
@@ -16,6 +17,31 @@ def backfill_application_companies(apps, schema_editor):
         Application.objects.using(database).filter(pk=application.pk).update(
             company_id=application.posting.company_id,
         )
+
+
+def backfill_effective_company_worksites(apps, schema_editor):
+    Application = apps.get_model("portal", "Application")
+    WorksiteLocation = apps.get_model("portal", "WorksiteLocation")
+    database = schema_editor.connection.alias
+    active_placements = Application.objects.using(database).filter(
+        status="accepted",
+    ).filter(
+        Q(admin_review_required=False) | Q(placement_verified_at__isnull=False),
+    ).filter(
+        company__isnull=False,
+        assigned_worksite__isnull=True,
+    )
+    for application in active_placements.iterator(chunk_size=500):
+        approved_site_id = WorksiteLocation.objects.using(database).filter(
+            company_id=application.company_id,
+            intern__isnull=True,
+            is_active=True,
+            approval_status="approved",
+        ).order_by("created_at", "pk").values_list("pk", flat=True).first()
+        if approved_site_id:
+            Application.objects.using(database).filter(pk=application.pk).update(
+                assigned_worksite_id=approved_site_id,
+            )
 
 
 class Migration(migrations.Migration):
@@ -72,6 +98,7 @@ class Migration(migrations.Migration):
             name='company',
             field=models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='application_records', to='portal.companyprofile'),
         ),
+        migrations.RunPython(backfill_effective_company_worksites, migrations.RunPython.noop),
         migrations.AddConstraint(
             model_name='application',
             constraint=models.UniqueConstraint(condition=models.Q(('posting__isnull', True), ('status__in', ('submitted', 'reviewing', 'accepted'))), fields=('intern', 'company'), name='uniq_active_direct_company_application'),

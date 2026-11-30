@@ -15,7 +15,7 @@ from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ValidationError
 from django.core.signing import BadSignature, SignatureExpired, dumps, loads
 from django.db import IntegrityError, transaction
-from django.db.models import Avg, Count, DurationField, ExpressionWrapper, F, Q, Sum, Value
+from django.db.models import Avg, Count, DurationField, Exists, ExpressionWrapper, F, OuterRef, Q, Sum, Value
 from django.db.models.functions import Concat
 from django.http import FileResponse, Http404, HttpResponse, HttpResponseBadRequest, HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -285,6 +285,7 @@ def intern_dashboard(request):
         "rendered_hours_cap": OJT_RENDERED_HOURS_CAP,
         "placement_company": placement_company,
         "placement_label": placement_label,
+        "active_worksite": active_worksite,
         "worksite_status_label": worksite_status_label,
         "worksite_approved": bool(active_worksite),
         "face_status_label": face_ctx["face_status"],
@@ -311,7 +312,14 @@ def profile(request):
             raise
         messages.success(request, "Profile saved.")
         return redirect("portal:profile")
-    return render(request, "portal/intern/profile.html", _intern_profile_context(intern, form=form))
+    context = _intern_profile_context(intern, form=form)
+    context["active_worksite"] = _worksites_for_attendance(intern).first()
+    context["active_placement"] = Application.objects.active_placements().filter(
+        intern=intern,
+    ).select_related("company").order_by(
+        "-placement_verified_at", "-submitted_at", "-pk",
+    ).first()
+    return render(request, "portal/intern/profile.html", context)
 
 
 def _intern_profile_context(intern, *, form=None):
@@ -390,7 +398,7 @@ def _intern_profile_context(intern, *, form=None):
 
 def _intern_worksite_context(intern, *, worksite_form=None):
     accepted_applications = Application.objects.active_placements().filter(intern=intern)
-    approved_worksites = list(intern.attendance_worksites.filter(
+    approved_intern_worksites = list(intern.attendance_worksites.filter(
         is_active=True,
         approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
     ).filter(
@@ -400,21 +408,14 @@ def _intern_worksite_context(intern, *, worksite_form=None):
     ).select_related("company", "application__company")
         .order_by("name", "pk")
     )
-    assigned_company_worksites = list(
-        accepted_applications.filter(
-            assigned_worksite__is_active=True,
-            assigned_worksite__approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
-        ).select_related("assigned_worksite").values_list("assigned_worksite", flat=True)
+    approved_worksites = list(_worksites_for_attendance(intern))
+    company_worksite_is_effective = bool(approved_worksites and approved_worksites[0].company_id)
+    previous_intern_worksites = (
+        approved_intern_worksites
+        if company_worksite_is_effective or not approved_worksites
+        else [site for site in approved_intern_worksites if site.pk not in {w.pk for w in approved_worksites}]
     )
-    assigned_company_worksites = list(
-        WorksiteLocation.objects.filter(pk__in=assigned_company_worksites)
-        .select_related("company")
-        .order_by("name", "pk")
-    )
-    known_worksite_ids = {worksite.pk for worksite in approved_worksites}
-    approved_worksites.extend(
-        worksite for worksite in assigned_company_worksites if worksite.pk not in known_worksite_ids
-    )
+    assigned_company_worksites = [site for site in approved_worksites if site.company_id]
     pending_intern_worksite = intern.attendance_worksites.filter(
         approval_status=WorksiteLocation.ApprovalStatus.PENDING,
     ).select_related("application__company", "application__posting").order_by("-created_at").first()
@@ -439,6 +440,7 @@ def _intern_worksite_context(intern, *, worksite_form=None):
         "intern": intern,
         "intern_worksites": approved_worksites,
         "assigned_company_worksites": assigned_company_worksites,
+        "previous_intern_worksites": previous_intern_worksites,
         "pending_intern_worksite": pending_intern_worksite,
         "latest_worksite_submission": latest_worksite_submission,
         "submission_locked": submission_locked,
@@ -1435,6 +1437,12 @@ def _face_embedding_is_duplicate(intern, new_embedding):
 
 @role_required(User.Role.INTERN)
 def company_directory(request):
+    approved_company_worksites = WorksiteLocation.objects.filter(
+        company_id=OuterRef("pk"),
+        intern__isnull=True,
+        is_active=True,
+        approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
+    )
     companies = CompanyProfile.objects.filter(
         verified=True,
         user__is_active=True,
@@ -1442,15 +1450,7 @@ def company_directory(request):
         user__is_staff=False,
         user__is_superuser=False,
     ).annotate(
-        approved_worksite_count=Count(
-            "worksites",
-            filter=Q(
-                worksites__is_active=True,
-                worksites__intern__isnull=True,
-                worksites__approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
-            ),
-            distinct=True,
-        ),
+        has_approved_worksite=Exists(approved_company_worksites),
     )
     search = request.GET.get("q", "").strip()
     industry = request.GET.get("industry", "").strip()
@@ -1464,8 +1464,16 @@ def company_directory(request):
         )
     if industry in CompanyProfile.IndustryType.values:
         companies = companies.filter(industry_type=industry)
+    company_page = Paginator(
+        companies.select_related("user").order_by("company_name", "organization", "pk"),
+        12,
+    ).get_page(request.GET.get("page"))
+    query_params = request.GET.copy()
+    query_params.pop("page", None)
     return render(request, "portal/intern/company_directory.html", {
-        "companies": companies.select_related("user").order_by("company_name", "organization"),
+        "companies": company_page.object_list,
+        "company_page": company_page,
+        "query_string": query_params.urlencode(),
         "search": search,
         "selected_industry": industry,
         "industry_choices": CompanyProfile.IndustryType.choices,
@@ -1476,15 +1484,12 @@ def company_directory(request):
 def company_detail(request, company_id):
     company = get_object_or_404(
         CompanyProfile.objects.select_related("user").annotate(
-            approved_worksite_count=Count(
-                "worksites",
-                filter=Q(
-                    worksites__is_active=True,
-                    worksites__intern__isnull=True,
-                    worksites__approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
-                ),
-                distinct=True,
-            ),
+            has_approved_worksite=Exists(WorksiteLocation.objects.filter(
+                company_id=OuterRef("pk"),
+                intern__isnull=True,
+                is_active=True,
+                approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
+            )),
         ),
         pk=company_id,
         verified=True,
@@ -1787,38 +1792,57 @@ def _worksites_for_attendance(intern):
         is_active=True,
         approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
     ).select_related("company", "application__company", "application__posting")
-    accepted_applications = Application.objects.active_placements().filter(intern=intern)
-    if accepted_applications.exists():
+    active_application = Application.objects.active_placements().filter(
+        intern=intern,
+    ).select_related("company", "assigned_worksite").order_by(
+        "-placement_verified_at", "-submitted_at", "-pk",
+    ).first()
+    if active_application:
+        if active_application.assigned_worksite_id:
+            assigned = locations.filter(
+                pk=active_application.assigned_worksite_id,
+                company_id=active_application.company_id,
+                intern__isnull=True,
+            )
+            if assigned.exists():
+                return assigned[:1]
+            return locations.none()
+        company_site = locations.filter(
+            company_id=active_application.company_id,
+            intern__isnull=True,
+        ).order_by("created_at", "pk").first()
+        if company_site:
+            return locations.filter(pk=company_site.pk)[:1]
         return locations.filter(
-            Q(intern=intern, application__in=accepted_applications)
-            | Q(assigned_applications__in=accepted_applications),
+            intern=intern,
+            application=active_application,
         ).order_by("-reviewed_at", "-created_at", "-pk")[:1]
     if Application.objects.filter(intern=intern, status=Application.Status.ACCEPTED).exists():
         # Company acceptance awaits Admin verification; no worksite may be used
         # for attendance during that stage.
         return locations.none()
-    return locations.filter(
-        company__isnull=True,
-        intern=intern,
-        application__isnull=True,
-    ).order_by("-reviewed_at", "-created_at", "-pk")[:1]
+    if intern.placement_type == InternProfile.PlacementType.EXTERNAL:
+        return locations.filter(
+            company__isnull=True,
+            intern=intern,
+            application__isnull=True,
+        ).order_by("-reviewed_at", "-created_at", "-pk")[:1]
+    return locations.none()
 
 
 def _assign_company_worksite_to_application(application, worksite=None):
-    """Reference an approved Company site without copying or overwriting one."""
-    if not application.placement_approved or application.assigned_worksite_id:
+    """Reference the current approved Company worksite without copying data."""
+    if not application.placement_approved:
         return None
-    if WorksiteLocation.objects.filter(
-        intern=application.intern,
-        is_active=True,
-        approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
-    ).exists():
-        return None
-    if WorksiteLocation.objects.filter(
-        intern=application.intern,
-        approval_status=WorksiteLocation.ApprovalStatus.PENDING,
-    ).exists():
-        return None
+    if application.assigned_worksite_id:
+        current = application.assigned_worksite
+        if (
+            current.company_id == application.company_id
+            and current.intern_id is None
+            and current.is_active
+            and current.approval_status == WorksiteLocation.ApprovalStatus.APPROVED
+        ):
+            return current
     if worksite is None:
         worksite = WorksiteLocation.objects.filter(
             company=application.company,
@@ -1850,7 +1874,11 @@ def _assign_new_company_worksite_to_existing_placements(worksite):
     assigned_count = 0
     application_ids = Application.objects.active_placements().filter(
         company_id=worksite.company_id,
-        assigned_worksite__isnull=True,
+    ).filter(
+        Q(assigned_worksite__isnull=True)
+        | Q(assigned_worksite__is_active=False)
+        | ~Q(assigned_worksite__approval_status=WorksiteLocation.ApprovalStatus.APPROVED)
+        | ~Q(assigned_worksite__company_id=worksite.company_id)
     ).values_list("pk", "intern_id")
     for application_id, intern_id in application_ids.iterator():
         with transaction.atomic():
@@ -2567,7 +2595,10 @@ def attendance(request):
     primary_worksite = worksite_rows[0] if worksite_rows else None
     assigned_company_name = ""
     if primary_worksite:
-        if primary_worksite.application_id and primary_worksite.application.posting_id:
+        if primary_worksite.company_id:
+            company = primary_worksite.company
+            assigned_company_name = company.company_name or company.organization
+        elif primary_worksite.application_id:
             company = primary_worksite.application.company
             assigned_company_name = company.company_name or company.organization
         elif intern.placement_type == InternProfile.PlacementType.EXTERNAL:

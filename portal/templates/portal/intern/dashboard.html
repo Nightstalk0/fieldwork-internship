@@ -32,6 +32,7 @@
   <div class="metric">
     <span><i class="metric-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></svg></i> Worksite &amp; Face</span>
     <strong><span class="status {% if worksite_approved %}status-good{% else %}status-risk{% endif %}">{{ worksite_status_label }}</span></strong>
+    {% if active_worksite %}<small>{{ active_worksite.address }}</small>{% elif accepted_app and accepted_app.placement_approved %}<small>Your Company does not yet have an approved worksite. Attendance is unavailable until an approved location is recorded.</small>{% endif %}
     <small>Face: {{ face_status_label }} · <a href="{% url 'portal:intern_worksite_registration' %}">Manage</a></small>
   </div>
   <div class="metric">

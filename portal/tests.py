@@ -33,6 +33,7 @@ from .forms import (
 from .models import AcademicPeriod, Application, AttendanceFaceCapture, AttendanceLog, CompanyProfile, DailyReport, FACE_CONSENT_VERSION, FaceEnrollment, FaceEnrollmentSubmission, FaceReenrollmentRequest, InternProfile, Posting, RiskAssessment, Scorecard, WeeklyReport, WorksiteLocation
 from .utils import haversine_distance_km, haversine_distance_meters
 from .views import (
+    _assign_company_worksite_to_application,
     _attendance_face_verification_token,
     _attendance_location_status,
     _worksites_for_attendance,
@@ -1203,7 +1204,7 @@ class PortalWorkflowTests(TestCase):
         self.assertRedirects(attendance, reverse("portal:attendance"))
         self.assertFalse(AttendanceLog.objects.filter(intern=self.intern).exists())
 
-    def test_platform_attendance_uses_only_approved_intern_submissions(self):
+    def test_platform_attendance_prefers_company_worksite_and_preserves_intern_submission(self):
         self._complete_intern_profile()
         personal_site = self._enroll_attendance_location()
         company_site = WorksiteLocation.objects.create(
@@ -1215,24 +1216,23 @@ class PortalWorkflowTests(TestCase):
             approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
             is_active=True,
         )
-        self.assertEqual(list(_worksites_for_attendance(self.intern)), [personal_site])
-        personal_site.is_active = False
-        personal_site.save(update_fields=("is_active",))
-        self.assertFalse(_worksites_for_attendance(self.intern).exists())
-        self.assertTrue(WorksiteLocation.objects.filter(
-            pk=company_site.pk,
-            approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
-            is_active=True,
-        ).exists())
+        self.assertEqual(list(_worksites_for_attendance(self.intern)), [company_site])
+        personal_site.refresh_from_db()
+        self.assertTrue(personal_site.is_active)
+        self.assertEqual(personal_site.address, "1 Main Road")
+        self.assertEqual(str(personal_site.latitude), "14.600000")
         self.client.force_login(self.intern_user)
-
-        response = self.client.post(
-            reverse("portal:attendance_face_preview"),
-            self._attendance_payload("clock_in", face_image=self._camera_data_url()),
-        )
-
-        self.assertEqual(response.status_code, 409)
-        self.assertFalse(AttendanceLog.objects.filter(intern=self.intern).exists())
+        dashboard = self.client.get(reverse("portal:intern_dashboard"))
+        profile = self.client.get(reverse("portal:profile"))
+        self.assertContains(dashboard, company_site.address)
+        self.assertContains(profile, company_site.address)
+        company_site.is_active = False
+        company_site.save(update_fields=("is_active",))
+        self.assertEqual(list(_worksites_for_attendance(self.intern)), [personal_site])
+        company_site.refresh_from_db()
+        self.assertFalse(company_site.is_active)
+        self.assertEqual(company_site.address, "2 Registered Road")
+        self.assertTrue(WorksiteLocation.objects.filter(pk=company_site.pk).exists())
 
     def test_attendance_ignores_intern_supplied_company_coordinates_and_flags(self):
         self._complete_intern_profile()
@@ -3717,6 +3717,44 @@ class PortalWorkflowTests(TestCase):
         self.assertRedirects(duplicate, reverse("portal:intern_applications"))
         self.assertEqual(Application.objects.filter(intern=self.intern, company=self.company).count(), 1)
 
+    def test_company_directory_handles_incomplete_profiles_search_and_pagination(self):
+        first_sparse_company = None
+        for index in range(13):
+            user = User.objects.create_user(
+                username=f"directory-page-company-{index}",
+                password="Safe-example-Password-927!",
+                role=User.Role.COMPANY,
+            )
+            company = CompanyProfile.objects.get(user=user)
+            company.organization = f"Directory page {index:02d}"
+            company.company_name = company.organization
+            company.verified = True
+            if index == 0:
+                company.industry_type = ""
+                company.address = ""
+                company.company_address = ""
+                company.city_municipality = ""
+                company.province = ""
+                company.official_email = ""
+                company.contact_number = ""
+                first_sparse_company = company
+            company.save()
+        self.client.force_login(self.intern_user)
+
+        first_page = self.client.get(reverse("portal:company_directory"))
+        last_page = self.client.get(reverse("portal:company_directory"), {"page": "999"})
+        search = self.client.get(reverse("portal:company_directory"), {"q": "Directory page 00"})
+        detail = self.client.get(reverse("portal:company_detail", args=(first_sparse_company.pk,)))
+
+        self.assertEqual(first_page.status_code, 200)
+        self.assertEqual(first_page.context["company_page"].paginator.count, 14)
+        self.assertEqual(len(first_page.context["companies"]), 12)
+        self.assertEqual(last_page.context["company_page"].number, 2)
+        self.assertContains(last_page, "Page 2 of 2")
+        self.assertEqual(search.context["company_page"].paginator.count, 1)
+        self.assertEqual(detail.status_code, 200)
+        self.assertContains(detail, "Not provided")
+
     def test_company_rejection_requires_reason_and_stays_company_scoped(self):
         application = Application.objects.create(intern=self.intern, posting=self.posting)
         self.client.force_login(self.company_user)
@@ -3744,6 +3782,16 @@ class PortalWorkflowTests(TestCase):
             company=self.company,
             status=Application.Status.ACCEPTED,
             admin_review_required=True,
+        )
+        intern_submission = WorksiteLocation.objects.create(
+            intern=self.intern,
+            application=application,
+            name="Intern-submitted office",
+            address="Original Intern Road",
+            latitude="14.610000",
+            longitude="121.010000",
+            approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
+            is_active=True,
         )
         admin = User.objects.create_user(
             username="placement-admin",
@@ -3774,6 +3822,11 @@ class PortalWorkflowTests(TestCase):
         self.assertTrue(application.placement_approved)
         self.assertEqual(application.assigned_worksite_id, worksite.pk)
         self.assertEqual(_worksites_for_attendance(self.intern).first().pk, worksite.pk)
+        intern_submission.refresh_from_db()
+        self.assertEqual(intern_submission.address, "Original Intern Road")
+        self.assertEqual(str(intern_submission.latitude), "14.610000")
+        self.assertTrue(intern_submission.is_active)
+        self.assertEqual(intern_submission.approval_status, WorksiteLocation.ApprovalStatus.APPROVED)
         self.client.force_login(self.company_user)
         assigned_interns = self.client.get(reverse("portal:company_interns"))
         self.assertContains(assigned_interns, self.intern_user.get_full_name() or self.intern_user.username)
@@ -3805,6 +3858,7 @@ class PortalWorkflowTests(TestCase):
         worksite = WorksiteLocation.objects.get(intern=self.intern, application=application)
         self.assertEqual(worksite.approval_status, WorksiteLocation.ApprovalStatus.PENDING)
         self.assertFalse(worksite.is_active)
+        self.assertFalse(_worksites_for_attendance(self.intern).exists())
 
     def test_company_cannot_read_other_company_application_records(self):
         self.intern_user.first_name = "Private"
