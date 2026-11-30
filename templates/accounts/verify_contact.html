@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% block title %}Verify your account | Fieldwork{% endblock %}
+{% block content %}
+<section class="auth-layout register-layout">
+  <div class="auth-copy register-copy">
+    <p class="eyebrow">ACCOUNT SECURITY</p>
+    <h1>Verify your email to continue.</h1>
+    <p class="auth-lead">
+      {% if email_delivery_status == "sent" %}We sent a one-time code to{% elif email_delivery_status == "delivery_error" %}We could not confirm delivery of the code to{% elif email_delivery_status == "unconfigured" %}Email verification is required to activate your account. Your email on file is{% else %}Use the one-time code sent to{% endif %}
+      <strong>{{ email|default:"the email address you registered" }}</strong>.
+    </p>
+    <ul class="auth-highlights" aria-label="Verification information">
+      <li><span class="auth-highlight-dot" aria-hidden="true"></span><span>Your account and role profile are created only after the code is confirmed.</span></li>
+      <li><span class="auth-highlight-dot" aria-hidden="true"></span><span>The code expires after 10 minutes and can only be used once.</span></li>
+      {% if pending_user.role == "company" %}<li><span class="auth-highlight-dot" aria-hidden="true"></span><span>Email verification does not replace Admin approval of a Company.</span></li>{% endif %}
+    </ul>
+  </div>
+  <div class="auth-panel register-panel">
+    <h2>Verify your account</h2>
+    <p class="muted">Enter the code delivered to your registration email address. {% if not email_delivery_configured %}Configure email delivery before requesting a new code.{% endif %}</p>
+    <form method="post" class="stack-form" novalidate>
+      {% csrf_token %}
+      <input type="hidden" name="action" value="verify">
+      {{ verification_form.non_field_errors }}
+      <p>{{ verification_form.email.label_tag }}{{ verification_form.email }}{{ verification_form.email.errors }}</p>
+      <p>{{ verification_form.code.label_tag }}{{ verification_form.code }}{{ verification_form.code.errors }}</p>
+      <button class="button button-primary button-block" type="submit">Verify email</button>
+    </form>
+
+    <form method="post" class="stack-form verification-resend-form">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="resend">
+      <input type="hidden" name="email" value="{{ email }}">
+      <button class="button button-secondary button-block" type="submit" id="resend-verification-code" data-wait-seconds="{{ resend_wait_seconds }}"{% if resend_wait_seconds %} disabled{% endif %}>Resend code</button>
+      <p class="muted" id="resend-countdown" aria-live="polite">{% if resend_wait_seconds %}You can request another code in {{ resend_wait_seconds }} seconds.{% else %}If you do not see the email, check your spam folder or request another code.{% endif %}</p>
+    </form>
+
+    {% if can_correct_email %}
+    <details class="verification-change-email">
+      <summary>Wrong email address?</summary>
+      <p class="muted">Change the unverified email address. The new address must be available, and the account will remain inactive until its code is confirmed.</p>
+      <form method="post" class="stack-form">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="change_email">
+        {{ correction_form.non_field_errors }}
+        <p>{{ correction_form.email.label_tag }}{{ correction_form.email }}{{ correction_form.email.errors }}</p>
+        <button class="button button-secondary" type="submit">Send code to new email</button>
+      </form>
+    </details>
+    {% endif %}
+
+    {% if pending_registration %}
+    <form method="post" class="verification-resend-form">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="restart">
+      <button class="button button-secondary" type="submit">Cancel and restart registration</button>
+    </form>
+    {% endif %}
+
+    <div class="auth-panel-footer">
+      <p class="form-footnote">Already verified? <a href="{% url 'accounts:login' %}">Sign in</a></p>
+    </div>
+  </div>
+</section>
+{% endblock %}
+{% block scripts %}
+<script>
+  (() => {
+    const resendButton = document.getElementById("resend-verification-code");
+    const countdown = document.getElementById("resend-countdown");
+    if (!resendButton || !countdown) return;
+    let remaining = Number(resendButton.dataset.waitSeconds) || 0;
+    const update = () => {
+      if (remaining <= 0) {
+        resendButton.disabled = false;
+        countdown.textContent = "If you do not see the email, check your spam folder or request another code.";
+        return;
+      }
+      resendButton.disabled = true;
+      countdown.textContent = `You can request another code in ${remaining} second${remaining === 1 ? "" : "s"}.`;
+      remaining -= 1;
+      window.setTimeout(update, 1000);
+    };
+    update();
+  })();
+</script>
+{% endblock %}

@@ -8,6 +8,7 @@
     <p class="muted">{% if company.verified %}<span class="status status-good">Verified host organization</span>{% else %}<span class="status">Profile awaiting verification</span>{% endif %}</p>
   </div>
 </div>
+{% if company.verified %}
 <section class="metric-grid" aria-label="Company monitoring overview">
   <div class="metric">
     <span><i class="metric-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></i>Pending attendance events</span>
@@ -64,4 +65,12 @@
     </div>
   </section>
 </div>
+{% else %}
+<section class="panel">
+  <h2>Company approval pending</h2>
+  <p>Your email is verified, but Admin approval is still required before you can access postings, intern records, attendance reviews, journals, and worksites.</p>
+  <p>You can update your company profile while the review is pending.</p>
+  <a class="button button-primary" href="{% url 'portal:company_profile' %}">Review company profile</a>
+</section>
+{% endif %}
 {% endblock %}

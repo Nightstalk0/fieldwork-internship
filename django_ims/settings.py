@@ -180,9 +180,14 @@ elif EMAIL_PROVIDER == "brevo" or (not EMAIL_PROVIDER and BREVO_API_KEY):
 elif EMAIL_PROVIDER == "smtp" or (DEBUG and EMAIL_HOST):
     EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
 elif DEBUG:
-    EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"
+    EMAIL_BACKEND = "django.core.mail.backends.locmem.EmailBackend"
 else:
     EMAIL_BACKEND = "accounts.email_backends.ResendEmailBackend"
+EMAIL_DELIVERY_CONFIGURED = bool(
+    (EMAIL_BACKEND == "accounts.email_backends.ResendEmailBackend" and RESEND_API_KEY)
+    or (EMAIL_BACKEND == "accounts.email_backends.BrevoEmailBackend" and BREVO_API_KEY)
+    or (EMAIL_BACKEND == "django.core.mail.backends.smtp.EmailBackend" and EMAIL_HOST)
+)
 CAPTCHA_ENABLED = os.getenv("CAPTCHA_ENABLED", "false").lower() in {"1", "true", "yes"}
 FILE_UPLOAD_MAX_MEMORY_SIZE = 10 * 1024 * 1024
 DATA_UPLOAD_MAX_MEMORY_SIZE = 12 * 1024 * 1024

@@ -28,9 +28,11 @@
     <input type="hidden" name="face_image" id="face-image">
     <label class="consent-checkbox"><input type="checkbox" name="consent_confirmed" required><span>I confirm that this intern was informed about face verification, understands it is required for time-in/time-out, and consents to encrypted attendance images being reviewed by authorized company/admin staff and deleted after 30 days.</span></label>
     <div class="form-actions">
-      <button class="button button-primary" id="enroll-button" type="submit" disabled>Capture and save enrollment</button>
+      <button class="button button-secondary" id="capture-face-button" type="button" disabled>Capture photo</button>
+      <button class="button button-primary" id="enroll-button" type="submit" disabled>Save enrollment</button>
     </div>
   </form>
+  <p id="enrollment-status" class="muted" aria-live="polite"></p>
 </section>
 <section class="panel">
   <h2>Enrollment records</h2>
@@ -67,36 +69,155 @@
   const video = document.getElementById("camera-preview");
   const status = document.getElementById("camera-status");
   const enrollButton = document.getElementById("enroll-button");
+  const captureButton = document.getElementById("capture-face-button");
   const form = document.getElementById("enroll-form");
+  const internChoice = document.getElementById("intern-choice");
+  const consentCheckbox = form.querySelector('[name="consent_confirmed"]');
+  const faceImageInput = document.getElementById("face-image");
+  const enrollmentStatus = document.getElementById("enrollment-status");
   let cameraStream = null;
+  let capturedForIntern = "";
+  let validatedImage = "";
+
+  const hasValidCapturedImage = () => {
+    const value = faceImageInput.value;
+    if (!value.startsWith("data:image/jpeg;base64,")) return false;
+    const encoded = value.slice("data:image/jpeg;base64,".length);
+    return encoded.length > 0 && encoded.length <= 2_000_004;
+  };
+
+  const clearCapturedImage = () => {
+    faceImageInput.value = "";
+    capturedForIntern = "";
+    validatedImage = "";
+  };
+
+  const updateEnrollmentButtons = () => {
+    captureButton.disabled = !cameraStream || !internChoice.value;
+    enrollButton.disabled = !(
+      internChoice.value
+      && consentCheckbox.checked
+      && hasValidCapturedImage()
+      && validatedImage === faceImageInput.value
+      && capturedForIntern === internChoice.value
+    );
+  };
+
+  internChoice.addEventListener("change", () => {
+    clearCapturedImage();
+    enrollmentStatus.textContent = "Intern changed. Capture a new photo for the selected intern.";
+    updateEnrollmentButtons();
+  });
+  consentCheckbox.addEventListener("change", updateEnrollmentButtons);
 
   document.getElementById("start-camera").addEventListener("click", async () => {
+    cameraStream?.getTracks().forEach((track) => track.stop());
+    cameraStream = null;
+    clearCapturedImage();
+    enrollmentStatus.textContent = "";
+    video.hidden = true;
+    updateEnrollmentButtons();
+    status.textContent = "Starting camera…";
     try {
       cameraStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: false });
       video.srcObject = cameraStream;
+      await video.play();
       video.hidden = false;
-      enrollButton.disabled = false;
-      status.textContent = "Camera ready. Confirm consent, select the intern, then capture.";
+      status.textContent = "Camera ready. Select an intern and capture a clear photo.";
     } catch {
+      cameraStream?.getTracks().forEach((track) => track.stop());
+      cameraStream = null;
       status.textContent = "Camera unavailable or permission denied.";
+    } finally {
+      updateEnrollmentButtons();
     }
   });
 
-  form.addEventListener("submit", (event) => {
-    event.preventDefault();
-    if (!video.videoWidth || !video.videoHeight) {
-      status.textContent = "The camera is not ready yet.";
+  captureButton.addEventListener("click", () => {
+    clearCapturedImage();
+    updateEnrollmentButtons();
+    if (!cameraStream || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !video.videoWidth || !video.videoHeight) {
+      enrollmentStatus.textContent = "Wait for the camera preview, then capture again.";
       return;
     }
     const scale = Math.min(1, 1280 / video.videoWidth);
     const canvas = document.createElement("canvas");
     canvas.width = Math.round(video.videoWidth * scale);
     canvas.height = Math.round(video.videoHeight * scale);
-    canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
-    document.getElementById("face-image").value = canvas.toDataURL("image/jpeg", 0.82);
-    form.submit();
+    const context = canvas.getContext("2d");
+    if (!context || !canvas.width || !canvas.height) {
+      enrollmentStatus.textContent = "The camera image could not be captured. Try again.";
+      return;
+    }
+    context.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const imageData = canvas.toDataURL("image/jpeg", 0.82);
+    const image = new Image();
+    image.onload = () => {
+      if (image.width !== canvas.width || image.height !== canvas.height || !hasValidCapturedImage()) {
+        clearCapturedImage();
+        enrollmentStatus.textContent = "The captured image is invalid. Adjust the camera and try again.";
+        updateEnrollmentButtons();
+        return;
+      }
+      const captureFor = internChoice.value;
+      enrollmentStatus.textContent = "Checking the captured image for a clear face…";
+      const body = new URLSearchParams({
+        face_image: faceImageInput.value,
+        csrfmiddlewaretoken: form.querySelector('[name="csrfmiddlewaretoken"]').value,
+      });
+      fetch("{% url 'portal:coordinator_face_enrollment_preview' %}", {
+        method: "POST",
+        body,
+        headers: { "X-Requested-With": "XMLHttpRequest" },
+        credentials: "same-origin",
+      }).then(async (response) => {
+        const result = await response.json();
+        if (!response.ok || !result.valid) throw new Error(result.message || "The image did not pass face validation.");
+        if (captureFor !== internChoice.value || faceImageInput.value !== imageData) return;
+        capturedForIntern = captureFor;
+        validatedImage = imageData;
+        enrollmentStatus.textContent = result.message;
+        updateEnrollmentButtons();
+      }).catch((error) => {
+        if (captureFor !== internChoice.value || faceImageInput.value !== imageData) return;
+        clearCapturedImage();
+        enrollmentStatus.textContent = error.message || "The image could not be validated. Check your connection and try again.";
+        updateEnrollmentButtons();
+      });
+    };
+    image.onerror = () => {
+      clearCapturedImage();
+      enrollmentStatus.textContent = "The captured image could not be read. Try again.";
+      updateEnrollmentButtons();
+    };
+    faceImageInput.value = imageData;
+    image.src = imageData;
   });
 
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    updateEnrollmentButtons();
+    if (!internChoice.value) {
+      enrollmentStatus.textContent = "Choose an intern before saving enrollment.";
+      internChoice.focus();
+      return;
+    }
+    if (!consentCheckbox.checked) {
+      enrollmentStatus.textContent = "Confirm informed consent before saving enrollment.";
+      consentCheckbox.focus();
+      return;
+    }
+    if (!hasValidCapturedImage() || validatedImage !== faceImageInput.value || capturedForIntern !== internChoice.value) {
+      enrollmentStatus.textContent = "Capture a valid photo for the selected intern before saving.";
+      return;
+    }
+    if (!form.reportValidity()) return;
+    enrollmentStatus.textContent = "Validating the captured face…";
+    enrollButton.disabled = true;
+    HTMLFormElement.prototype.submit.call(form);
+  });
+
+  updateEnrollmentButtons();
   window.addEventListener("pagehide", () => cameraStream?.getTracks().forEach((track) => track.stop()));
 </script>
 {% endblock %}

@@ -34,8 +34,17 @@ def portal_context(request):
             "pending_worksite_count": pending_worksites,
             "pending_approval_count": pending_worksites + pending_face + pending_dtr + pending_reports + pending_companies,
             "is_admin": True,
+            "company_approved": False,
         }
     if request.user.role == "company":
+        company_approved = CompanyProfile.objects.filter(user=request.user, verified=True).exists()
+        if not company_approved:
+            return {
+                "pending_dtr_count": 0,
+                "pending_daily_report_count": 0,
+                "is_admin": False,
+                "company_approved": False,
+            }
         from .models import Application
 
         company_logs = AttendanceLog.objects.filter(
@@ -47,9 +56,11 @@ def portal_context(request):
             "pending_dtr_count": pending_attendance_approval_count(company_logs),
             "pending_daily_report_count": 0,
             "is_admin": False,
+            "company_approved": True,
         }
     return {
         "pending_dtr_count": 0,
         "pending_daily_report_count": 0,
         "is_admin": False,
+        "company_approved": False,
     }

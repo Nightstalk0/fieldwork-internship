@@ -21,6 +21,7 @@ urlpatterns = [
     path("intern/attendance/face-preview/", views.attendance_face_preview, name="attendance_face_preview"),
     path("intern/attendance/export/", views.attendance_export, name="attendance_export"),
     path("coordinator/face-enrollment/", views.coordinator_face_enrollment, name="coordinator_face_enrollment"),
+    path("coordinator/face-enrollment/preview/", views.coordinator_face_enrollment_preview, name="coordinator_face_enrollment_preview"),
     path("intern/reports/", RedirectView.as_view(url="/intern/daily-report/"), name="reports"),
     path("intern/daily-report/", views.daily_report, name="daily_report"),
     path("intern/accreditation/", views.accreditation, name="accreditation"),

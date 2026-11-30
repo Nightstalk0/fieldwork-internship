@@ -71,6 +71,7 @@
       <button class="button button-secondary" type="button" id="search-worksite-address">Search address on OpenStreetMap</button>
       <span class="muted">Or drag the pin to set the exact location. OpenStreetMap contributors provide map data.</span>
     </div>
+    <div id="worksite-address-results" class="address-search-results" role="listbox" aria-label="OpenStreetMap address search results" hidden></div>
     <div id="worksite-map" class="worksite-map" aria-label="Worksite location map"></div>
     <div class="clock-actions">
       <button class="button button-secondary" type="button" id="capture-worksite-location">Get current location</button>
@@ -245,8 +246,23 @@
     });
 
     const addressInput = document.getElementById("id_address");
-    addressInput.addEventListener("input", () => { confirmationCheckbox.checked = false; });
     const searchAddressButton = document.getElementById("search-worksite-address");
+    const addressResults = document.getElementById("worksite-address-results");
+    let addressSearchController = null;
+    let addressSearchId = 0;
+    const cancelAddressSearch = () => {
+      addressSearchId += 1;
+      addressSearchController?.abort();
+      addressSearchController = null;
+      addressResults.replaceChildren();
+      addressResults.hidden = true;
+      addressResults.removeAttribute("aria-busy");
+      searchAddressButton.disabled = false;
+    };
+    addressInput.addEventListener("input", () => {
+      confirmationCheckbox.checked = false;
+      cancelAddressSearch();
+    });
     searchAddressButton.addEventListener("click", async () => {
       const query = addressInput.value.trim();
       if (!query) {
@@ -254,35 +270,51 @@
         addressInput.focus();
         return;
       }
+      cancelAddressSearch();
+      const currentSearchId = ++addressSearchId;
+      addressSearchController = new AbortController();
+      const controller = addressSearchController;
       searchAddressButton.disabled = true;
+      addressResults.replaceChildren();
+      addressResults.hidden = true;
+      addressResults.setAttribute("aria-busy", "true");
       locationStatus.textContent = "Searching OpenStreetMap for the address…";
       try {
-        const url = new URL("https://nominatim.openstreetmap.org/search");
-        url.search = new URLSearchParams({ q: query, format: "jsonv2", limit: "1" });
-        const response = await fetch(url, {
-          headers: { "Accept-Language": document.documentElement.lang || "en" },
-        });
-        if (!response.ok) throw new Error("Address search is temporarily unavailable.");
-        const results = await response.json();
-        const result = results[0];
-        const latitude = Number(result && result.lat);
-        const longitude = Number(result && result.lon);
-        if (!result || !Number.isFinite(latitude) || !Number.isFinite(longitude)
-          || latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
-          locationStatus.textContent = "No matching address was found. Try a more specific address or move the pin.";
+        const results = await window.fieldworkNominatim.search(query, { signal: controller.signal, limit: 5 });
+        if (currentSearchId !== addressSearchId) return;
+        if (!results.length) {
+          locationStatus.textContent = "No matching address was found. Try a more specific address or move the pin manually.";
           return;
         }
-        addressInput.value = result.display_name || query;
-        markLocationChanged();
-        setWorksiteCoordinates(latitude, longitude);
-        updateMapPoint(latitude, longitude, true);
-        locationStatus.textContent = "Address selected. Review the pin and allowed radius before saving.";
+        addressResults.replaceChildren(...results.map((result) => {
+          const option = document.createElement("button");
+          option.type = "button";
+          option.className = "address-search-result";
+          option.setAttribute("role", "option");
+          option.textContent = result.display_name;
+          option.addEventListener("click", () => {
+            cancelAddressSearch();
+            addressInput.value = result.display_name;
+            markLocationChanged();
+            setWorksiteCoordinates(result.lat, result.lon);
+            updateMapPoint(result.lat, result.lon, true);
+            locationStatus.textContent = "Address selected. Review the pin and allowed radius before saving.";
+          });
+          return option;
+        }));
+        addressResults.hidden = false;
+        locationStatus.textContent = `Select a matching address. ${results.length} result${results.length === 1 ? "" : "s"} found.`;
       } catch (error) {
+        if (error?.name === "AbortError" && currentSearchId !== addressSearchId) return;
         locationStatus.textContent = error instanceof Error
           ? error.message
           : "Address search failed. Try again or move the pin manually.";
       } finally {
-        window.setTimeout(() => { searchAddressButton.disabled = false; }, 1000);
+        if (currentSearchId === addressSearchId) {
+          addressResults.removeAttribute("aria-busy");
+          searchAddressButton.disabled = false;
+          addressSearchController = null;
+        }
       }
     });
   };

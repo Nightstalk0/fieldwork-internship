@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Company approval pending | Fieldwork{% endblock %}
+{% block content %}
+<section class="panel narrow-panel">
+  <p class="eyebrow">COMPANY PARTNER REVIEW</p>
+  <h1>Admin approval is still pending</h1>
+  <p>Your email is verified. Company access to postings, intern records, attendance reviews, and worksite tools will be available after Admin approves your organization.</p>
+  <p>You can review or update your company profile while approval is pending.</p>
+  <div class="form-actions">
+    <a class="button button-primary" href="{% url 'portal:company_dashboard' %}">View approval status</a>
+    <a class="button button-secondary" href="{% url 'portal:company_profile' %}">Review company profile</a>
+  </div>
+</section>
+{% endblock %}

@@ -4,6 +4,7 @@ from django.core.exceptions import ValidationError
 
 
 _PHONE_FORMAT_CHARACTERS = frozenset("0123456789+(). -")
+PHONE_INPUT_PATTERN = r"(?=(?:\D*\d){7})(?:\+63)?[0-9\u0028\u0029. \u002D]{7,32}"
 _NAME_PUNCTUATION = frozenset(" '-.’")
 
 

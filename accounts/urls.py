@@ -13,6 +13,7 @@ from .views import (
     password_reset_success,
     password_reset_verify,
     register,
+    verify_contact,
 )
 
 app_name = "accounts"
@@ -28,5 +29,6 @@ urlpatterns = [
     path("locations/cities/", location_cities, name="location_cities"),
     path("locations/barangays/", location_barangays, name="location_barangays"),
     path("register/", register, name="register"),
+    path("verify/", verify_contact, name="verify_contact"),
     path("logout/", logout_view, name="logout"),
 ]

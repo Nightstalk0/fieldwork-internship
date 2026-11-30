@@ -51,6 +51,8 @@ class PortalWorkflowTests(TestCase):
             last_name="Company",
         )
         self.company = CompanyProfile.objects.get(user=self.company_user)
+        self.company.verified = True
+        self.company.save(update_fields=("verified",))
         self.posting = Posting.objects.create(
             company=self.company,
             title="Operations Intern",
@@ -2459,6 +2461,86 @@ class PortalWorkflowTests(TestCase):
         self.assertIn(".face-enrollment-layout", css)
         self.assertIn("@media (max-width: 62rem)", css)
         self.assertNotIn(".face-enrollment-consent-row", css)
+
+    @override_settings(FACE_EMBEDDING_ENCRYPTION_KEY=Fernet.generate_key().decode("ascii"))
+    def test_coordinator_enrollment_requires_consent_and_valid_image_without_overwriting_on_failure(self):
+        original_embedding = encrypt_embedding(b"existing approved embedding")
+        original = FaceEnrollment.objects.create(
+            intern=self.intern,
+            encrypted_embedding=original_embedding,
+            enrolled_by=self.intern_user,
+            consent_confirmed_at=timezone.now(),
+        )
+        coordinator = User.objects.create_user(username="enrollment-validation-admin", role=User.Role.COORDINATOR)
+        self.client.force_login(coordinator)
+        url = reverse("portal:coordinator_face_enrollment")
+
+        missing_intern = self.client.post(url, {
+            "action": "enroll",
+            "face_image": self._camera_data_url(),
+            "consent_confirmed": "on",
+        }, follow=True)
+        self.assertContains(missing_intern, "Choose a valid intern")
+
+        missing_consent = self.client.post(url, {
+            "action": "enroll",
+            "intern_id": self.intern.pk,
+            "face_image": self._camera_data_url(),
+        }, follow=True)
+        self.assertContains(missing_consent, "informed consent")
+
+        missing_image = self.client.post(url, {
+            "action": "enroll",
+            "intern_id": self.intern.pk,
+            "consent_confirmed": "on",
+        }, follow=True)
+        self.assertContains(missing_image, "Capture a face photo")
+
+        invalid_image = self.client.post(url, {
+            "action": "enroll",
+            "intern_id": self.intern.pk,
+            "consent_confirmed": "on",
+            "face_image": "not-an-image",
+        }, follow=True)
+        self.assertContains(invalid_image, "Could not read the camera image")
+        original.refresh_from_db()
+        self.assertEqual(original.encrypted_embedding, original_embedding)
+        self.assertEqual(FaceEnrollment.objects.filter(intern=self.intern).count(), 1)
+        self.assertFalse(FaceEnrollmentSubmission.objects.filter(intern=self.intern).exists())
+
+        with patch("portal.views.create_face_embedding", return_value=b"new valid test embedding"), patch(
+            "portal.views._face_embedding_is_duplicate",
+            return_value=False,
+        ):
+            valid_image = self.client.post(url, {
+                "action": "enroll",
+                "intern_id": self.intern.pk,
+                "consent_confirmed": "on",
+                "face_image": self._camera_data_url(),
+            }, follow=True)
+
+        self.assertContains(valid_image, "Encrypted face embedding saved")
+        original.refresh_from_db()
+        self.assertEqual(original.pk, FaceEnrollment.objects.get(intern=self.intern).pk)
+        self.assertEqual(decrypt_embedding(original.encrypted_embedding), b"new valid test embedding")
+        self.assertIsNotNone(original.consent_confirmed_at)
+
+    def test_coordinator_face_preview_rejects_invalid_image_and_accepts_valid_face(self):
+        coordinator = User.objects.create_user(username="face-preview-admin", role=User.Role.COORDINATOR)
+        self.client.force_login(coordinator)
+        url = reverse("portal:coordinator_face_enrollment_preview")
+
+        invalid = self.client.post(url, {"face_image": "not-an-image"})
+        self.assertEqual(invalid.status_code, 400)
+        self.assertFalse(invalid.json()["valid"])
+        self.assertIn("camera image", invalid.json()["message"])
+
+        with patch("portal.views.create_face_embedding", return_value=b"valid face embedding"):
+            valid = self.client.post(url, {"face_image": self._camera_data_url()})
+
+        self.assertEqual(valid.status_code, 200)
+        self.assertTrue(valid.json()["valid"])
+        self.assertFalse(FaceEnrollment.objects.filter(intern=self.intern).exists())
 
     @override_settings(FACE_EMBEDDING_ENCRYPTION_KEY=Fernet.generate_key().decode("ascii"))
     def test_admin_can_request_face_retake_without_replacing_current_enrollment(self):

@@ -17,6 +17,17 @@ class RoleBasedRouteGuardMiddleware:
             None,
         )
         if required_role and request.user.is_authenticated:
+            if (
+                required_role == "company"
+                and request.user.role == "company"
+                and request.path_info != "/company/profile/"
+            ):
+                from portal.models import CompanyProfile
+
+                if not CompanyProfile.objects.filter(user=request.user, verified=True).exists():
+                    from django.shortcuts import render
+
+                    return render(request, "errors/company_pending_approval.html", status=403)
             if request.path_info == "/company/worksites/":
                 has_access = request.user.is_admin or request.user.role == "company"
             elif required_role == "coordinator":

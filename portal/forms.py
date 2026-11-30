@@ -3,7 +3,7 @@ from django.conf import settings
 from django.utils import timezone
 
 from accounts.locations import find_location_codes_by_names
-from accounts.validators import normalize_philippine_phone_number, validate_person_name
+from accounts.validators import PHONE_INPUT_PATTERN, normalize_philippine_phone_number, validate_person_name
 
 from .models import Application, CompanyProfile, DailyReport, InternProfile, Posting, Scorecard, WorksiteLocation
 
@@ -23,7 +23,7 @@ class CompanyProfileForm(forms.ModelForm):
         widget=forms.TextInput(attrs={
             "type": "tel",
             "inputmode": "tel",
-            "pattern": "[0-9+(). -]{7,32}",
+            "pattern": PHONE_INPUT_PATTERN,
             "title": "Use a Philippine number with digits and standard separators.",
             "autocomplete": "tel",
         }),

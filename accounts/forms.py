@@ -15,7 +15,7 @@ from .locations import (
     validate_location_hierarchy,
 )
 from .models import User
-from .validators import normalize_philippine_phone_number, validate_person_name
+from .validators import PHONE_INPUT_PATTERN, normalize_philippine_phone_number, validate_person_name
 
 if settings.CAPTCHA_ENABLED:
     from captcha.fields import CaptchaField
@@ -56,7 +56,7 @@ class RegistrationForm(UserCreationForm):
         widget=forms.TextInput(attrs={
             "type": "tel",
             "inputmode": "tel",
-            "pattern": "[0-9+(). -]{7,32}",
+            "pattern": PHONE_INPUT_PATTERN,
             "title": "Use a Philippine number with digits and standard separators.",
             "autocomplete": "tel",
         }),
@@ -93,13 +93,16 @@ class RegistrationForm(UserCreationForm):
     industry_type = forms.ChoiceField(choices=CompanyProfile.IndustryType.choices)
     contact_person_name = forms.CharField(max_length=180, validators=[validate_person_name])
     contact_person_position = forms.CharField(max_length=120)
-    official_email = forms.EmailField(widget=forms.EmailInput(attrs={"autocomplete": "email"}))
+    official_email = forms.EmailField(
+        label="Official email (verification code sent here)",
+        widget=forms.EmailInput(attrs={"autocomplete": "email"}),
+    )
     contact_number = forms.CharField(
         max_length=32,
         widget=forms.TextInput(attrs={
             "type": "tel",
             "inputmode": "tel",
-            "pattern": "[0-9+(). -]{7,32}",
+            "pattern": PHONE_INPUT_PATTERN,
             "title": "Use a Philippine number with digits and standard separators.",
             "autocomplete": "tel",
         }),
@@ -459,6 +462,44 @@ class PasswordResetVerifyForm(forms.Form):
         if not code.isdigit() or len(code) != 6:
             raise forms.ValidationError("Enter the 6-digit verification code sent to your email.")
         return code
+
+
+class ContactVerificationForm(forms.Form):
+    email = forms.EmailField(
+        label="Email address receiving the code",
+        widget=forms.EmailInput(attrs={"autocomplete": "email"}),
+    )
+    code = forms.CharField(
+        label="Verification code",
+        min_length=6,
+        max_length=6,
+        widget=forms.TextInput(attrs={
+            "inputmode": "numeric",
+            "autocomplete": "one-time-code",
+            "pattern": "[0-9]{6}",
+            "maxlength": "6",
+            "placeholder": "6-digit code",
+        }),
+    )
+
+    def clean_email(self):
+        return self.cleaned_data["email"].strip().lower()
+
+    def clean_code(self):
+        code = "".join((self.cleaned_data.get("code") or "").split())
+        if not code.isdigit() or len(code) != 6:
+            raise forms.ValidationError("Enter the 6-digit code sent to your email address.")
+        return code
+
+
+class ContactCorrectionForm(forms.Form):
+    email = forms.EmailField(
+        label="Replacement email address",
+        widget=forms.EmailInput(attrs={"autocomplete": "email"}),
+    )
+
+    def clean_email(self):
+        return self.cleaned_data["email"].strip().lower()
 
 
 class PasswordResetSetPasswordForm(SetPasswordForm):

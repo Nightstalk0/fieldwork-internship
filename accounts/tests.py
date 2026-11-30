@@ -11,13 +11,290 @@ from django.test import RequestFactory, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
-from portal.models import CompanyProfile, INSTITUTION_NAME
+from portal.models import CompanyProfile, INSTITUTION_NAME, InternProfile
 
 from .middleware import RoleBasedRouteGuardMiddleware
-from .models import PasswordResetCode, User
+from .models import PasswordResetCode, PendingRegistration, User
 
 
+@override_settings(EMAIL_DELIVERY_CONFIGURED=True)
 class AccountFlowTests(TestCase):
+    def _register_intern(self, *, username="verify-intern", email="verify@example.test"):
+        return self.client.post(reverse("accounts:register"), {
+            "username": username,
+            "first_name": "Verify",
+            "last_name": "Intern",
+            "email": email,
+            "student_id": f"STU-{username}",
+            "course": "Computer Science",
+            "year_level": "3",
+            "placement_type": "platform",
+            "password1": "Safe-example-Password-927!",
+            "password2": "Safe-example-Password-927!",
+        })
+
+    def _last_verification_code(self):
+        match = re.search(r"(?<!\d)(\d{6})(?!\d)", mail.outbox[-1].body)
+        self.assertIsNotNone(match)
+        return match.group(1)
+
+    def test_intern_account_stays_inactive_until_email_code_is_confirmed(self):
+        response = self._register_intern()
+        self.assertRedirects(response, reverse("accounts:verify_contact"))
+        pending = PendingRegistration.objects.get(username="verify-intern")
+        self.assertFalse(User.objects.filter(username="verify-intern").exists())
+        self.assertFalse(InternProfile.objects.filter(student_id=f"STU-verify-intern").exists())
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn("verify@example.test", mail.outbox[0].to)
+        code = self._last_verification_code()
+
+        self.assertFalse(self.client.login(username="verify-intern", password="Safe-example-Password-927!"))
+        dashboard = self.client.get(reverse("portal:intern_dashboard"))
+        self.assertEqual(dashboard.status_code, 302)
+        self.assertIn(reverse("accounts:login"), dashboard.url)
+        attendance = self.client.post(reverse("portal:attendance"), {"action": "clock_in"})
+        self.assertEqual(attendance.status_code, 302)
+        self.assertFalse(User.objects.filter(username="verify-intern").exists())
+
+        incorrect = self.client.post(reverse("accounts:verify_contact"), {
+            "action": "verify", "email": "verify@example.test", "code": "000000" if code != "000000" else "000001",
+        })
+        self.assertEqual(incorrect.status_code, 200)
+        pending.refresh_from_db()
+        self.assertEqual(pending.failed_attempts, 1)
+        self.assertFalse(User.objects.filter(username="verify-intern").exists())
+        self.assertNotIn(code, pending.code_hash)
+
+        verified = self.client.post(reverse("accounts:verify_contact"), {
+            "action": "verify", "email": "verify@example.test", "code": code,
+        })
+        self.assertRedirects(verified, reverse("portal:dashboard"), fetch_redirect_response=False)
+        user = User.objects.get(username="verify-intern")
+        user.refresh_from_db()
+        self.assertTrue(user.is_active)
+        self.assertIsNotNone(user.email_verified_at)
+        self.assertTrue(InternProfile.objects.filter(user=user, student_id="STU-verify-intern").exists())
+        self.assertFalse(PendingRegistration.objects.filter(pk=pending.pk).exists())
+        self.assertEqual(self.client.get(reverse("portal:intern_dashboard")).status_code, 200)
+        self.client.logout()
+        reused_code = self.client.post(reverse("accounts:verify_contact"), {
+            "action": "verify", "email": user.email, "code": code,
+        })
+        self.assertEqual(reused_code.status_code, 200)
+
+    def test_registration_restart_and_retry_do_not_create_duplicate_accounts(self):
+        self._register_intern(username="restart-intern", email="restart@example.test")
+        first_pending = PendingRegistration.objects.get(username="restart-intern")
+        self.assertFalse(User.objects.filter(username="restart-intern").exists())
+
+        restarted = self.client.post(reverse("accounts:verify_contact"), {"action": "restart"})
+        self.assertRedirects(restarted, reverse("accounts:register"), fetch_redirect_response=False)
+        self.assertFalse(PendingRegistration.objects.filter(pk=first_pending.pk).exists())
+        self.assertFalse(User.objects.filter(username="restart-intern").exists())
+
+        self._register_intern(username="restart-intern", email="restart@example.test")
+        pending = PendingRegistration.objects.get(username="restart-intern")
+        self.assertEqual(PendingRegistration.objects.filter(email="restart@example.test").count(), 1)
+        self.assertFalse(User.objects.filter(username="restart-intern").exists())
+        self.client.post(reverse("accounts:verify_contact"), {
+            "action": "verify",
+            "email": pending.email,
+            "code": self._last_verification_code(),
+        })
+        self.assertEqual(User.objects.filter(username="restart-intern").count(), 1)
+        self.assertEqual(InternProfile.objects.filter(user__username="restart-intern").count(), 1)
+
+        self.client.logout()
+        duplicate = self._register_intern(username="restart-intern", email="restart@example.test")
+        self.assertEqual(duplicate.status_code, 200)
+        self.assertEqual(User.objects.filter(username="restart-intern").count(), 1)
+
+    def test_company_email_verification_is_separate_from_admin_company_approval(self):
+        response = self.client.post(reverse("accounts:company_register"), {
+            "username": "verified-company",
+            "company_name": "Verified Company",
+            "company_address": "12 Green Road",
+            "barangay": "137602024",
+            "city_municipality": "137602000",
+            "province": "130000000",
+            "industry_type": "it",
+            "contact_person_name": "Jamie Smith",
+            "contact_person_position": "HR Manager",
+            "official_email": "verify-company@example.test",
+            "contact_number": "09171234567",
+            "password1": "Safe-example-Password-927!",
+            "password2": "Safe-example-Password-927!",
+        })
+        self.assertRedirects(response, reverse("accounts:verify_contact"))
+        pending = PendingRegistration.objects.get(username="verified-company")
+        self.assertFalse(User.objects.filter(username="verified-company").exists())
+        self.assertFalse(CompanyProfile.objects.filter(official_email="verify-company@example.test").exists())
+        code = self._last_verification_code()
+        verified = self.client.post(reverse("accounts:verify_contact"), {
+            "action": "verify", "email": pending.email, "code": code,
+        })
+        self.assertRedirects(verified, reverse("portal:dashboard"), fetch_redirect_response=False)
+        user = User.objects.get(username="verified-company")
+        user.refresh_from_db()
+        user.company_profile.refresh_from_db()
+        self.assertTrue(user.is_active)
+        self.assertIsNotNone(user.email_verified_at)
+        self.assertFalse(user.company_profile.verified)
+        self.assertFalse(PendingRegistration.objects.filter(pk=pending.pk).exists())
+        company_dashboard = self.client.get(reverse("portal:company_dashboard"))
+        self.assertEqual(company_dashboard.status_code, 200)
+        self.assertContains(company_dashboard, "Profile awaiting verification")
+        self.assertNotContains(company_dashboard, "Post opportunity")
+        self.assertEqual(self.client.get(reverse("portal:company_profile")).status_code, 200)
+        self.assertEqual(self.client.get(reverse("portal:posting_create")).status_code, 403)
+        self.assertEqual(self.client.get(reverse("portal:company_worksites")).status_code, 403)
+
+    def test_registration_code_expiry_resend_cooldowns_and_hourly_counter_reset(self):
+        self._register_intern()
+        pending = PendingRegistration.objects.get(username="verify-intern")
+        code_record = pending
+        initial_code = code_record.code_hash
+
+        too_soon = self.client.post(reverse("accounts:verify_contact"), {
+            "action": "resend", "email": pending.email,
+        }, follow=True)
+        self.assertContains(too_soon, "wait 15 seconds")
+        code_record.refresh_from_db()
+        self.assertEqual(code_record.resend_count, 0)
+        self.assertEqual(code_record.code_hash, initial_code)
+
+        for resend_number in range(1, 4):
+            code_record.last_sent_at = timezone.now() - timedelta(seconds=20)
+            code_record.save(update_fields=("last_sent_at",))
+            sent = self.client.post(reverse("accounts:verify_contact"), {
+                "action": "resend", "email": pending.email,
+            })
+            self.assertRedirects(sent, reverse("accounts:verify_contact"))
+            code_record.refresh_from_db()
+            self.assertEqual(code_record.resend_count, resend_number)
+
+        code_record.last_sent_at = timezone.now() - timedelta(seconds=20)
+        code_record.save(update_fields=("last_sent_at",))
+        fourth_resend = self.client.post(reverse("accounts:verify_contact"), {
+            "action": "resend", "email": pending.email,
+        }, follow=True)
+        self.assertContains(fourth_resend, "wait 280 seconds")
+        code_record.refresh_from_db()
+        self.assertEqual(code_record.resend_count, 3)
+
+        code_record.last_sent_at = timezone.now() - timedelta(hours=1, seconds=1)
+        code_record.expires_at = timezone.now() - timedelta(seconds=1)
+        code_record.save(update_fields=("last_sent_at", "expires_at"))
+        expired_raw_code = self._last_verification_code()
+        expired_attempt = self.client.post(reverse("accounts:verify_contact"), {
+            "action": "verify", "email": pending.email, "code": expired_raw_code,
+        })
+        self.assertEqual(expired_attempt.status_code, 200)
+        self.assertFalse(User.objects.filter(username="verify-intern").exists())
+        resent = self.client.post(reverse("accounts:verify_contact"), {
+            "action": "resend", "email": pending.email,
+        })
+        self.assertRedirects(resent, reverse("accounts:verify_contact"))
+        code_record.refresh_from_db()
+        self.assertEqual(code_record.resend_count, 1)
+        self.assertGreater(code_record.expires_at, timezone.now())
+        self.assertNotEqual(code_record.code_hash, initial_code)
+
+    def test_email_correction_rejects_duplicates_and_syncs_company_profile(self):
+        response = self.client.post(reverse("accounts:company_register"), {
+            "username": "correctable-company",
+            "company_name": "Correctable Company",
+            "company_address": "12 Green Road",
+            "barangay": "137602024",
+            "city_municipality": "137602000",
+            "province": "130000000",
+            "industry_type": "it",
+            "contact_person_name": "Jamie Smith",
+            "contact_person_position": "HR Manager",
+            "official_email": "before@example.test",
+            "contact_number": "09171234567",
+            "password1": "Safe-example-Password-927!",
+            "password2": "Safe-example-Password-927!",
+        })
+        self.assertEqual(response.status_code, 302)
+        pending = PendingRegistration.objects.get(username="correctable-company")
+        self.assertFalse(User.objects.filter(username="correctable-company").exists())
+        existing = User.objects.create_user(username="existing-email", email="taken@example.test")
+
+        duplicate = self.client.post(reverse("accounts:verify_contact"), {
+            "action": "change_email", "email": existing.email,
+        })
+        self.assertEqual(duplicate.status_code, 200)
+        pending.refresh_from_db()
+        self.assertEqual(pending.email, "before@example.test")
+
+        code_record = pending
+        code_record.last_sent_at = timezone.now() - timedelta(seconds=20)
+        code_record.save(update_fields=("last_sent_at",))
+        changed = self.client.post(reverse("accounts:verify_contact"), {
+            "action": "change_email", "email": "after@example.test",
+        })
+        self.assertRedirects(changed, reverse("accounts:verify_contact"))
+        pending.refresh_from_db()
+        code_record.refresh_from_db()
+        self.assertEqual(pending.email, "after@example.test")
+        self.assertEqual(code_record.email, "after@example.test")
+        self.assertFalse(User.objects.filter(username="correctable-company").exists())
+        verified = self.client.post(reverse("accounts:verify_contact"), {
+            "action": "verify",
+            "email": "after@example.test",
+            "code": self._last_verification_code(),
+        })
+        self.assertRedirects(verified, reverse("portal:dashboard"), fetch_redirect_response=False)
+        user = User.objects.get(username="correctable-company")
+        user.refresh_from_db()
+        self.assertTrue(user.is_active)
+        self.assertEqual(user.company_profile.official_email, "after@example.test")
+
+    def test_registration_email_delivery_failure_keeps_account_inactive_and_retryable(self):
+        with patch("accounts.views.send_mail", side_effect=OSError("provider unavailable")):
+            response = self._register_intern(username="mail-failure", email="failure@example.test")
+        self.assertRedirects(response, reverse("accounts:verify_contact"))
+        pending = PendingRegistration.objects.get(username="mail-failure")
+        self.assertFalse(User.objects.filter(username="mail-failure").exists())
+        self.assertTrue(pending.code_hash)
+        self.assertFalse(self.client.login(username="mail-failure", password="Safe-example-Password-927!"))
+
+    @override_settings(EMAIL_DELIVERY_CONFIGURED=False)
+    def test_unconfigured_email_delivery_is_never_reported_as_sent(self):
+        with patch("accounts.views.send_mail") as send_mail_mock:
+            response = self._register_intern(
+                username="unconfigured-mail",
+                email="unconfigured@example.test",
+            )
+        self.assertRedirects(response, reverse("accounts:verify_contact"))
+        pending = PendingRegistration.objects.get(username="unconfigured-mail")
+        self.assertFalse(User.objects.filter(username="unconfigured-mail").exists())
+        self.assertFalse(pending.code_hash)
+        send_mail_mock.assert_not_called()
+        page = self.client.get(reverse("accounts:verify_contact"))
+        self.assertNotContains(page, "No code was sent because email delivery is not configured")
+        self.assertContains(page, "Email verification is required to activate your account")
+
+    def test_resend_response_does_not_disclose_whether_email_has_an_account(self):
+        existing_user = User.objects.create_user(
+            username="existing-resend-user",
+            email="existing-resend@example.test",
+            password="Safe-example-Password-927!",
+        )
+        existing_user.email_verified_at = timezone.now()
+        existing_user.save(update_fields=("email_verified_at",))
+        existing_response = self.client.post(reverse("accounts:verify_contact"), {
+            "action": "resend", "email": existing_user.email,
+        }, follow=True)
+        unknown_response = self.client.post(reverse("accounts:verify_contact"), {
+            "action": "resend", "email": "unknown@example.test",
+        }, follow=True)
+
+        self.assertContains(existing_response, "If that address has an inactive registration")
+        self.assertContains(unknown_response, "If that address has an inactive registration")
+        self.assertFalse(mail.outbox)
+
     @override_settings(
         RESEND_API_KEY="test-resend-key",
         DEFAULT_FROM_EMAIL="Fieldwork <no-reply@example.test>",
@@ -214,16 +491,18 @@ class AccountFlowTests(TestCase):
             },
         )
 
-        self.assertRedirects(response, reverse("accounts:login"))
-        user = User.objects.get(username="dedicated-company")
-        self.assertEqual(user.role, User.Role.COMPANY)
-        self.assertEqual(user.company_profile.company_name, "Dedicated Company")
-        self.assertEqual(user.company_profile.province, "Metro Manila")
-        self.assertEqual(user.company_profile.city_municipality, "City of Makati")
-        self.assertEqual(user.company_profile.barangay, "San Isidro")
-        self.assertEqual(user.company_profile.province_code, "130000000")
-        self.assertEqual(user.company_profile.city_municipality_code, "137602000")
-        self.assertEqual(user.company_profile.barangay_code, "137602024")
+        self.assertRedirects(response, reverse("accounts:verify_contact"))
+        pending = PendingRegistration.objects.get(username="dedicated-company")
+        self.assertEqual(pending.role, User.Role.COMPANY)
+        self.assertFalse(User.objects.filter(username="dedicated-company").exists())
+        data = pending.get_registration_data()
+        self.assertEqual(data["company_name"], "Dedicated Company")
+        self.assertEqual(data["province"], "Metro Manila")
+        self.assertEqual(data["city_municipality"], "City of Makati")
+        self.assertEqual(data["barangay"], "San Isidro")
+        self.assertEqual(data["province_code"], "130000000")
+        self.assertEqual(data["city_municipality_code"], "137602000")
+        self.assertEqual(data["barangay_code"], "137602024")
 
     def test_intern_registration_is_separate_from_company_registration(self):
         response = self.client.get(reverse("accounts:register"))
@@ -300,15 +579,28 @@ class AccountFlowTests(TestCase):
             follow=True,
         )
 
-        self.assertEqual(response.redirect_chain, [(reverse("accounts:login"), 302)])
-        self.assertContains(response, f"Account created for {INSTITUTION_NAME}.")
+        self.assertEqual(response.redirect_chain, [(reverse("accounts:verify_contact"), 302)])
+        self.assertContains(response, "Intern details are saved temporarily")
+        pending = PendingRegistration.objects.get(username="new-intern")
+        self.assertEqual(pending.role, User.Role.INTERN)
+        self.assertFalse(User.objects.filter(username="new-intern").exists())
+        self.assertFalse(InternProfile.objects.filter(student_id="STU-REG-001").exists())
+        data = pending.get_registration_data()
+        self.assertNotIn("university", data)
+        self.assertEqual(data["course"], "Computer Science")
+        self.assertEqual(data["year_level"], 3)
+        self.assertEqual(data["placement_type"], "platform")
+        self.assertNotIn("password1", data)
+        self.assertNotIn("Safe-example-Password-927!", pending.password_hash)
+        self.assertContains(response, "Verify your account")
+        self.client.post(reverse("accounts:verify_contact"), {
+            "action": "verify",
+            "email": pending.email,
+            "code": self._last_verification_code(),
+        })
         user = User.objects.get(username="new-intern")
-        self.assertEqual(user.role, User.Role.INTERN)
-        self.assertEqual(user.intern_profile.student_id, "STU-REG-001")
         self.assertEqual(user.intern_profile.university, INSTITUTION_NAME)
-        self.assertEqual(user.intern_profile.course, "Computer Science")
-        self.assertEqual(user.intern_profile.year_level, 3)
-        self.assertEqual(user.intern_profile.placement_type, "platform")
+        self.assertEqual(user.intern_profile.student_id, "STU-REG-001")
 
     def test_intern_registration_requires_academic_profile(self):
         response = self.client.post(
@@ -388,9 +680,10 @@ class AccountFlowTests(TestCase):
             },
         )
 
-        self.assertRedirects(response, reverse("accounts:login"))
-        user = User.objects.get(username="valid-phone-intern")
-        self.assertEqual(user.phone, "+639171234567")
+        self.assertRedirects(response, reverse("accounts:verify_contact"))
+        pending = PendingRegistration.objects.get(username="valid-phone-intern")
+        self.assertFalse(User.objects.filter(username="valid-phone-intern").exists())
+        self.assertEqual(pending.get_registration_data()["phone"], "+639171234567")
 
     def test_registration_rejects_invalid_phone_and_email(self):
         response = self.client.post(
@@ -494,8 +787,17 @@ class AccountFlowTests(TestCase):
                 "password2": "Safe-example-Password-927!",
             },
         )
-        self.assertRedirects(response, reverse("accounts:login"))
+        self.assertRedirects(response, reverse("accounts:verify_contact"))
+        pending = PendingRegistration.objects.get(username="new-company")
+        self.assertFalse(User.objects.filter(username="new-company").exists())
+        self.assertFalse(CompanyProfile.objects.filter(official_email="north@example.test").exists())
+        self.client.post(reverse("accounts:verify_contact"), {
+            "action": "verify",
+            "email": "north@example.test",
+            "code": self._last_verification_code(),
+        })
         user = User.objects.get(username="new-company")
+        self.assertFalse(PendingRegistration.objects.filter(pk=pending.pk).exists())
         self.assertEqual(user.role, User.Role.COMPANY)
         self.assertEqual(user.email, "north@example.test")
         self.assertEqual(user.phone, "+639171234567")
@@ -528,6 +830,8 @@ class AccountFlowTests(TestCase):
     def test_login_page_links_to_forgot_password(self):
         response = self.client.get(reverse("accounts:login"))
         self.assertContains(response, reverse("accounts:password_reset"))
+        self.assertNotContains(response, reverse("accounts:verify_contact"))
+        self.assertNotContains(response, "unfinished registration")
         self.assertContains(response, "Forgot your password?")
 
     def test_forgot_password_email_code_verification_and_reset_flow(self):
@@ -785,14 +1089,17 @@ class AccountFlowTests(TestCase):
             "city_municipality": "031401000",
             "barangay": "031401001",
         })
-        self.assertRedirects(valid, reverse("accounts:login"))
-        profile = CompanyProfile.objects.get(company_name="Bulacan Tech Corp")
-        self.assertEqual(profile.province, "Bulacan")
-        self.assertEqual(profile.city_municipality, "Angat")
-        self.assertEqual(profile.barangay, "Banaban")
-        self.assertEqual(profile.province_code, "031400000")
-        self.assertEqual(profile.city_municipality_code, "031401000")
-        self.assertEqual(profile.barangay_code, "031401001")
+        self.assertRedirects(valid, reverse("accounts:verify_contact"))
+        pending = PendingRegistration.objects.get(username="bulacan-company")
+        self.assertFalse(User.objects.filter(username="bulacan-company").exists())
+        self.assertFalse(CompanyProfile.objects.filter(company_name="Bulacan Tech Corp").exists())
+        data = pending.get_registration_data()
+        self.assertEqual(data["province"], "Bulacan")
+        self.assertEqual(data["city_municipality"], "Angat")
+        self.assertEqual(data["barangay"], "Banaban")
+        self.assertEqual(data["province_code"], "031400000")
+        self.assertEqual(data["city_municipality_code"], "031401000")
+        self.assertEqual(data["barangay_code"], "031401001")
 
     def test_existing_legacy_company_profile_address_is_preserved_without_psgc_codes(self):
         legacy_user = User.objects.create_user(

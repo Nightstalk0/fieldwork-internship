@@ -187,6 +187,13 @@ def role_required(*roles):
                 or request.user.role in roles
             ):
                 return render(request, "errors/403.html", status=403)
+            if (
+                User.Role.COMPANY in roles
+                and request.user.role == User.Role.COMPANY
+                and view.__name__ not in {"company_dashboard", "company_profile"}
+                and not CompanyProfile.objects.filter(user=request.user, verified=True).exists()
+            ):
+                return render(request, "errors/company_pending_approval.html", status=403)
             return view(request, *args, **kwargs)
 
         return wrapped
@@ -2264,11 +2271,32 @@ def attendance(request):
 
 
 @admin_required
+@require_POST
+def coordinator_face_enrollment_preview(request):
+    """Validate a captured face before enabling the enrollment submission."""
+    try:
+        image = decode_camera_image(request.POST.get("face_image", ""))
+        create_face_embedding(image)
+    except (FaceCaptureError, FaceImageError) as exc:
+        return JsonResponse({"valid": False, "message": str(exc)}, status=400)
+    except FaceModelError:
+        LOGGER.exception("Face enrollment preview failed for coordinator %s.", request.user.pk)
+        return JsonResponse({
+            "valid": False,
+            "message": "The face-recognition models could not process this image. Retake it or try again later.",
+        }, status=503)
+    return JsonResponse({"valid": True, "message": "A face was detected and the image passed enrollment checks."})
+
+
+@admin_required
 def coordinator_face_enrollment(request):
     interns_base = _intern_profiles_base().select_related("user")
     if request.method == "POST":
         action = request.POST.get("action")
-        intern = get_object_or_404(interns_base, pk=request.POST.get("intern_id"))
+        intern = interns_base.filter(pk=request.POST.get("intern_id")).first()
+        if not intern:
+            messages.error(request, "Choose a valid intern before submitting face enrollment.")
+            return redirect("portal:coordinator_face_enrollment")
         if action == "delete":
             _delete_intern_face_enrollment(request, intern)
             return redirect("portal:coordinator_face_enrollment")
@@ -2283,8 +2311,13 @@ def coordinator_face_enrollment(request):
             messages.error(request, "Confirm that the intern gave informed consent before enrolling.")
             return redirect("portal:coordinator_face_enrollment")
 
+        face_image_data = request.POST.get("face_image", "").strip()
+        if not face_image_data:
+            messages.error(request, "Capture a face photo before saving enrollment.")
+            return redirect("portal:coordinator_face_enrollment")
+
         try:
-            image = decode_camera_image(request.POST.get("face_image", ""))
+            image = decode_camera_image(face_image_data)
             embedding = encrypt_embedding(create_face_embedding(image))
         except (FaceCaptureError, FaceImageError) as exc:
             messages.error(request, str(exc))
@@ -3203,19 +3236,32 @@ def company_attendance_history(request):
 @role_required(User.Role.COMPANY)
 def company_dashboard(request):
     company = get_object_or_404(CompanyProfile, user=request.user)
-    accepted_interns = accepted_company_interns(company)
-    pending_application_count = Application.objects.filter(
-        posting__company=company,
-        status__in=(Application.Status.SUBMITTED, Application.Status.REVIEWING),
-    ).count()
+    if company.verified:
+        accepted_interns = accepted_company_interns(company)
+        pending_application_count = Application.objects.filter(
+            posting__company=company,
+            status__in=(Application.Status.SUBMITTED, Application.Status.REVIEWING),
+        ).count()
+        dashboard_counts = {
+            "pending_dtr_count": pending_attendance_approval_count(company_attendance_logs(company)),
+            "active_worksite_count": company.worksites.filter(is_active=True).count(),
+            "accepted_intern_count": accepted_interns.count(),
+            "daily_report_count": DailyReport.objects.filter(intern__in=accepted_interns).count(),
+            "pending_application_count": pending_application_count,
+            "published_posting_count": company.postings.filter(status=Posting.Status.PUBLISHED).count(),
+        }
+    else:
+        dashboard_counts = {
+            "pending_dtr_count": 0,
+            "active_worksite_count": 0,
+            "accepted_intern_count": 0,
+            "daily_report_count": 0,
+            "pending_application_count": 0,
+            "published_posting_count": 0,
+        }
     return render(request, "portal/company/dashboard.html", {
         "company": company,
-        "pending_dtr_count": pending_attendance_approval_count(company_attendance_logs(company)),
-        "active_worksite_count": company.worksites.filter(is_active=True).count(),
-        "accepted_intern_count": accepted_interns.count(),
-        "daily_report_count": DailyReport.objects.filter(intern__in=accepted_interns).count(),
-        "pending_application_count": pending_application_count,
-        "published_posting_count": company.postings.filter(status=Posting.Status.PUBLISHED).count(),
+        **dashboard_counts,
     })
 
 

@@ -122,18 +122,18 @@
     let internWorksiteCircle = null;
     const requestDetails = internWorksiteForm.closest("details");
     let reverseGeocodeRequestId = 0;
-    let lastNominatimRequestAt = 0;
-    let nominatimRequestQueue = Promise.resolve();
-    const fetchNominatim = (url, isCurrent = () => true) => {
-      const request = nominatimRequestQueue.then(async () => {
-        const delay = Math.max(0, 1000 - (Date.now() - lastNominatimRequestAt));
-        if (delay) await new Promise((resolve) => window.setTimeout(resolve, delay));
-        if (!isCurrent()) return null;
-        lastNominatimRequestAt = Date.now();
-        return fetch(url, { headers: { "Accept-Language": "en-PH,en" } });
-      });
-      nominatimRequestQueue = request.then(() => undefined, () => undefined);
-      return request;
+    let searchRequestId = 0;
+    let reverseGeocodeController = null;
+    let searchController = null;
+    const searchAddressButton = document.getElementById("search-intern-worksite-address");
+    const cancelAddressSearch = () => {
+      searchRequestId += 1;
+      searchController?.abort();
+      searchController = null;
+      addressResults.replaceChildren();
+      addressResults.hidden = true;
+      addressResults.removeAttribute("aria-busy");
+      searchAddressButton.disabled = false;
     };
     const setInternWorksiteCoordinates = (latitude, longitude) => {
       latitudeField.value = Number(latitude).toFixed(6);
@@ -169,25 +169,16 @@
 
     const reverseGeocodeWorksiteAddress = async (latitude, longitude, accuracy = null) => {
       const requestId = ++reverseGeocodeRequestId;
+      reverseGeocodeController?.abort();
+      reverseGeocodeController = new AbortController();
+      const controller = reverseGeocodeController;
       const addressBeforeLookup = addressField.value;
       const accuracyMessage = accuracy
         ? `GPS accuracy is about ±${accuracy} m${accuracy > maximumAccuracyMeters ? `; it must be ${maximumAccuracyMeters} m or better` : ""}. `
         : "";
       showLocationMessage("Finding readable address", `${accuracyMessage}Looking up the selected map location with OpenStreetMap…`);
       try {
-        const url = new URL("https://nominatim.openstreetmap.org/reverse");
-        url.search = new URLSearchParams({
-          lat: String(latitude),
-          lon: String(longitude),
-          format: "jsonv2",
-          zoom: "18",
-          addressdetails: "1",
-          "accept-language": "en-PH,en",
-        });
-        const response = await fetchNominatim(url, () => requestId === reverseGeocodeRequestId);
-        if (!response || requestId !== reverseGeocodeRequestId) return;
-        if (!response.ok) throw new Error("Address lookup is temporarily unavailable.");
-        const result = await response.json();
+        const result = await window.fieldworkNominatim.reverse(latitude, longitude, { signal: controller.signal });
         if (requestId !== reverseGeocodeRequestId) return;
         const addressParts = result && result.address
           ? [
@@ -217,20 +208,22 @@
           `${accuracyMessage}${readableAddress} Review the address and pin, then confirm before submitting.`,
         );
         return true;
-      } catch {
+      } catch (error) {
         if (requestId !== reverseGeocodeRequestId) return;
+        if (error?.name === "AbortError") return;
         const existingAddressMessage = addressBeforeLookup.trim()
           ? "Your existing address was kept."
           : "No address was added.";
         showLocationMessage(
           "Address lookup unavailable",
-          `${accuracyMessage}${existingAddressMessage} Your selected pin and coordinates are unchanged. Search for or enter the address manually, then review and confirm.`,
+          `${accuracyMessage}${existingAddressMessage} Your selected pin and coordinates are unchanged. Search for or enter the address manually, then review and confirm. ${error?.message || "Try again."}`,
         );
         return false;
       }
     };
 
     const saveInternWorksitePin = (latitude, longitude) => {
+      cancelAddressSearch();
       setInternWorksiteCoordinates(latitude, longitude);
       accuracyField.value = "";
       confirmationCheckbox.checked = false;
@@ -282,12 +275,12 @@
     worksiteNameField.addEventListener("input", updateInternWorksiteForm);
     addressField.addEventListener("input", () => {
       reverseGeocodeRequestId += 1;
+      reverseGeocodeController?.abort();
+      cancelAddressSearch();
       latitudeField.value = "";
       longitudeField.value = "";
       accuracyField.value = "";
       confirmationCheckbox.checked = false;
-      addressResults.replaceChildren();
-      addressResults.hidden = true;
       updateInternWorksiteForm();
     });
     confirmationCheckbox.addEventListener("change", updateInternWorksiteForm);
@@ -350,9 +343,12 @@
         saveInternWorksitePin(event.latlng.lat, event.latlng.lng);
       });
 
-      document.getElementById("search-intern-worksite-address").addEventListener("click", async (event) => {
+      searchAddressButton.addEventListener("click", async (event) => {
         const searchButton = event.currentTarget;
-        const searchRequestId = ++reverseGeocodeRequestId;
+        cancelAddressSearch();
+        const currentSearchId = ++searchRequestId;
+        searchController = new AbortController();
+        const controller = searchController;
         const query = addressField.value.trim();
         if (!query) {
           showLocationMessage("Enter an address", "Enter a worksite address before searching.");
@@ -365,19 +361,8 @@
         addressResults.setAttribute("aria-busy", "true");
         showLocationMessage("Searching address", "Looking up the address with OpenStreetMap…");
         try {
-          const url = new URL("https://nominatim.openstreetmap.org/search");
-          url.search = new URLSearchParams({
-            q: query,
-            format: "jsonv2",
-            limit: "5",
-            countrycodes: "ph",
-            addressdetails: "1",
-          });
-          const response = await fetchNominatim(url, () => searchRequestId === reverseGeocodeRequestId);
-          if (!response || searchRequestId !== reverseGeocodeRequestId) return;
-          if (!response.ok) throw new Error("Address search is temporarily unavailable.");
-          const results = await response.json();
-          if (searchRequestId !== reverseGeocodeRequestId) return;
+          const results = await window.fieldworkNominatim.search(query, { signal: controller.signal, limit: 5 });
+          if (currentSearchId !== searchRequestId) return;
           const matchingResults = (Array.isArray(results) ? results : []).filter((result) => {
             const latitude = Number(result.lat);
             const longitude = Number(result.lon);
@@ -394,12 +379,12 @@
             option.type = "button";
             option.className = "address-search-result";
             option.setAttribute("role", "option");
-            option.textContent = result.display_name || query;
+            option.textContent = result.display_name;
             option.addEventListener("click", () => {
-              reverseGeocodeRequestId += 1;
-              const selectedLatitude = Number(result.lat);
-              const selectedLongitude = Number(result.lon);
-              addressField.value = result.display_name || query;
+              cancelAddressSearch();
+              addressField.value = result.display_name;
+              const selectedLatitude = result.lat;
+              const selectedLongitude = result.lon;
               setInternWorksiteCoordinates(selectedLatitude, selectedLongitude);
               accuracyField.value = "";
               confirmationCheckbox.checked = false;
@@ -415,6 +400,7 @@
           addressResults.hidden = false;
           showLocationMessage("Select a matching address", `${matchingResults.length} Philippine match${matchingResults.length === 1 ? "" : "es"} found.`);
         } catch (error) {
+          if (error?.name === "AbortError" && currentSearchId !== searchRequestId) return;
           addressResults.replaceChildren();
           addressResults.hidden = true;
           showLocationMessage(
@@ -422,8 +408,11 @@
             error instanceof Error ? error.message : "Try again or move the pin manually.",
           );
         } finally {
-          addressResults.removeAttribute("aria-busy");
-          window.setTimeout(() => { searchButton.disabled = false; }, 1000);
+          if (currentSearchId === searchRequestId) {
+            addressResults.removeAttribute("aria-busy");
+            searchButton.disabled = false;
+            searchController = null;
+          }
         }
       });
     };
