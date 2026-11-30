@@ -1006,8 +1006,21 @@ def coordinator_external_worksites(request):
 
 
 @role_required(User.Role.INTERN)
-@require_POST
 def intern_face_enrollment(request):
+    # role_required intentionally permits staff accounts for many admin
+    # workflows. Face enrollment is strictly an Intern self-service action.
+    if request.user.role != User.Role.INTERN:
+        return render(request, "errors/403.html", status=403)
+    if request.method == "GET":
+        # This URL is linked from the Intern navigation as the face-enrollment
+        # page. Keep its existing POST submission behavior, but render the
+        # profile page (which contains the enrollment workflow) for browsers.
+        return profile(request)
+    if request.method != "POST":
+        response = HttpResponse(status=405)
+        response["Allow"] = "GET, POST"
+        return response
+
     intern = get_object_or_404(InternProfile, user=request.user)
     if request.POST.get("consent_confirmed") != "on":
         messages.error(request, "Confirm your informed consent before enrolling your face.")
@@ -1109,6 +1122,8 @@ def intern_face_enrollment(request):
 @role_required(User.Role.INTERN)
 @require_POST
 def intern_face_reenrollment_request(request):
+    if request.user.role != User.Role.INTERN:
+        return render(request, "errors/403.html", status=403)
     intern = get_object_or_404(InternProfile, user=request.user)
     reason = request.POST.get("reason", "").strip()
     if not FaceEnrollment.objects.filter(intern=intern).exists():

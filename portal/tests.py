@@ -142,6 +142,56 @@ class PortalWorkflowTests(TestCase):
                 self.assertEqual(response["Allow"], "POST")
                 self.assertEqual(response.json()["code"], "method_not_allowed")
 
+    def test_intern_face_enrollment_page_get_renders_workflow_and_post_is_csrf_protected(self):
+        from django.test import Client
+
+        enrollment_url = reverse("portal:intern_face_enrollment")
+        self.client.force_login(self.intern_user)
+        response = self.client.get(enrollment_url)
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Face enrollment for attendance")
+        self.assertContains(response, f'action="{enrollment_url}"')
+        self.assertContains(response, "enrollment-camera")
+
+        csrf_client = Client(enforce_csrf_checks=True)
+        csrf_client.force_login(self.intern_user)
+        page = csrf_client.get(enrollment_url)
+        self.assertEqual(page.status_code, 200)
+        rejected_post = csrf_client.post(enrollment_url, {
+            "face_image": self._camera_data_url(),
+            "consent_confirmed": "on",
+        })
+        self.assertEqual(rejected_post.status_code, 403)
+        self.assertFalse(FaceEnrollmentSubmission.objects.filter(intern=self.intern).exists())
+
+    def test_intern_face_enrollment_page_rejects_other_methods_and_non_intern_roles(self):
+        enrollment_url = reverse("portal:intern_face_enrollment")
+
+        self.client.force_login(self.intern_user)
+        unsupported = self.client.put(enrollment_url)
+        self.assertEqual(unsupported.status_code, 405)
+        self.assertEqual(unsupported["Allow"], "GET, POST")
+
+        self.client.force_login(self.company_user)
+        company_response = self.client.get(enrollment_url)
+        self.assertEqual(company_response.status_code, 403)
+
+        admin = User.objects.create_user(
+            username="face-enrollment-page-admin",
+            password="Safe-example-Password-927!",
+            role=User.Role.COORDINATOR,
+            is_staff=True,
+        )
+        self.client.force_login(admin)
+        admin_response = self.client.get(enrollment_url)
+        self.assertEqual(admin_response.status_code, 403)
+        reenrollment_response = self.client.post(
+            reverse("portal:intern_face_reenrollment_request"),
+            {"reason": "Requesting a new face enrollment."},
+        )
+        self.assertEqual(reenrollment_response.status_code, 403)
+        self.assertFalse(FaceReenrollmentRequest.objects.filter(intern=self.intern).exists())
+
     def test_mobile_drawer_renders_complete_intern_navigation_without_privileged_links(self):
         self.client.force_login(self.intern_user)
 
