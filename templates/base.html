@@ -44,8 +44,9 @@
           <a href="{% url 'portal:coordinator_dashboard' %}" {% if request.path == '/admin/dashboard/' %}class="nav-link-active" aria-current="page"{% endif %}><svg class="nav-icon" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>Overview</a>
           <p class="nav-section-label">People &amp; approvals</p>
           <a href="{% url 'portal:admin_verify' %}" {% if request.resolver_match.url_name == 'admin_verify' or request.resolver_match.url_name == 'admin_verify_company' %}class="nav-link-active" aria-current="page"{% endif %}><svg class="nav-icon" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18M5 21V7l7-4 7 4v14M10 21v-4h4v4"/></svg>Company verification</a>
-          <a href="{% url 'portal:coordinator_users' %}" {% if request.resolver_match.url_name == 'coordinator_users' %}class="nav-link-active" aria-current="page"{% endif %}><svg class="nav-icon" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="10" cy="7" r="4"/><path d="M20 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>User directory</a>
-          <a href="{% url 'portal:admin_approvals' %}" {% if request.path == '/admin/approvals/' or request.path == '/admin/approvals/face-enrollment/' %}class="nav-link-active" aria-current="page"{% endif %}><svg class="nav-icon" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/></svg>Approval center</a>
+          <a href="{% url 'portal:coordinator_users' %}" {% if request.resolver_match.url_name == 'coordinator_users' %}class="nav-link-active" aria-current="page"{% endif %}><svg class="nav-icon" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="10" cy="7" r="4"/><path d="M20 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>User Directory</a>
+          <a href="{% url 'portal:admin_approvals' %}" {% if request.path == '/admin/approvals/' or request.path == '/admin/approvals/face-enrollment/' %}class="nav-link-active" aria-current="page"{% endif %}><svg class="nav-icon" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/></svg>Approval Center</a>
+          <a href="{% url 'portal:admin_placement_approvals' %}" {% if request.resolver_match.url_name == 'admin_placement_approvals' %}class="nav-link-active" aria-current="page"{% endif %}>Placement approvals</a>
           <a href="{% url 'portal:admin_face_approvals' %}" {% if request.resolver_match.url_name == 'admin_face_approvals' %}class="nav-link-active" aria-current="page"{% endif %}><svg class="nav-icon" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="10" r="3"/></svg>Face review</a>
           <a href="{% url 'portal:coordinator_face_enrollment' %}" {% if request.resolver_match.url_name == 'coordinator_face_enrollment' %}class="nav-link-active" aria-current="page"{% endif %}><svg class="nav-icon" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="10" r="3"/></svg>Face enrollment queue</a>
           <p class="nav-section-label">Operations</p>
@@ -66,7 +67,7 @@
           <p class="nav-section-label">Internship program</p>
           <a href="{% url 'portal:applicant_screening' %}" {% if request.resolver_match.url_name == 'applicant_screening' %}class="nav-link-active" aria-current="page"{% endif %}><svg class="nav-icon" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="m16 11 2 2 4-4"/></svg>Applicant screening</a>
           <a href="{% url 'portal:company_applications' %}" {% if request.resolver_match.url_name == 'company_applications' %}class="nav-link-active" aria-current="page"{% endif %}><svg class="nav-icon" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg>All applications</a>
-          <a href="{% url 'portal:posting_create' %}" {% if request.resolver_match.url_name == 'posting_create' %}class="nav-link-active" aria-current="page"{% endif %}><svg class="nav-icon" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/></svg>Post opportunity</a>
+          <a href="{% url 'portal:company_interns' %}" {% if request.resolver_match.url_name == 'company_interns' %}class="nav-link-active" aria-current="page"{% endif %}>Assigned interns</a>
           <a href="{% url 'portal:company_dtr_queue' %}" {% if request.resolver_match.url_name == 'company_dtr_queue' %}class="nav-link-active" aria-current="page"{% endif %}><svg class="nav-icon" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>DTR</a>
           <a href="{% url 'portal:company_dtr_summary' %}" {% if request.resolver_match.url_name == 'company_dtr_summary' or request.resolver_match.url_name == 'company_dtr_detail' %}class="nav-link-active" aria-current="page"{% endif %}><svg class="nav-icon" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19V5M4 19h16"/><path d="M7 15 11 9l3 4 5-6"/></svg>Intern DTR summaries</a>
           <a href="{% url 'portal:company_attendance_history' %}" {% if request.resolver_match.url_name == 'company_attendance_history' %}class="nav-link-active" aria-current="page"{% endif %}><svg class="nav-icon" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18M8 14h3M8 18h6"/></svg>Attendance logs</a>
@@ -80,7 +81,8 @@
           <p class="nav-section-label">Workspace</p>
           <a href="{% url 'portal:intern_dashboard' %}" {% if request.resolver_match.url_name == 'intern_dashboard' %}class="nav-link-active" aria-current="page"{% endif %}><svg class="nav-icon" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>Overview</a>
           {% if request.user.intern_profile.placement_type != 'external' %}
-          <a href="{% url 'portal:postings' %}" {% if request.resolver_match.url_name == 'postings' %}class="nav-link-active" aria-current="page"{% endif %}><svg class="nav-icon" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/></svg>Opportunities</a>
+          <a href="{% url 'portal:company_directory' %}" {% if request.resolver_match.url_name == 'company_directory' or request.resolver_match.url_name == 'company_detail' %}class="nav-link-active" aria-current="page"{% endif %}>Company directory</a>
+          <a href="{% url 'portal:intern_applications' %}" {% if request.resolver_match.url_name == 'intern_applications' %}class="nav-link-active" aria-current="page"{% endif %}>My applications</a>
           {% endif %}
           <a href="{% url 'portal:attendance' %}" {% if request.resolver_match.url_name == 'attendance' %}class="nav-link-active" aria-current="page"{% endif %}><svg class="nav-icon" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18M8 14h3"/></svg>Attendance</a>
           <a href="{% url 'portal:daily_report' %}" {% if request.resolver_match.url_name == 'daily_report' %}class="nav-link-active" aria-current="page"{% endif %}><svg class="nav-icon" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8"/></svg>Daily reports</a>
@@ -123,30 +125,6 @@
     </main>
     <footer class="site-footer"><span>Fieldwork Internship Management</span><span>Richwell Colleges, Incorporated <b>|</b> Student Portal</span></footer>
   </div>
-  {% if request.user.is_authenticated and not is_admin and request.user.role != 'company' %}
-  <nav class="mobile-bottom-nav" aria-label="Quick mobile navigation">
-    <a href="{% url 'portal:intern_dashboard' %}" {% if request.resolver_match.url_name == 'intern_dashboard' %}class="is-active" aria-current="page"{% endif %}>
-      <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
-      <span>Home</span>
-    </a>
-    <a href="{% url 'portal:attendance' %}" {% if request.resolver_match.url_name == 'attendance' %}class="is-active" aria-current="page"{% endif %}>
-      <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18M8 14h3"/></svg>
-      <span>Attendance</span>
-    </a>
-    <a href="{% url 'portal:daily_report' %}" {% if request.resolver_match.url_name == 'daily_report' %}class="is-active" aria-current="page"{% endif %}>
-      <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8"/></svg>
-      <span>Reports</span>
-    </a>
-    <a href="{% url 'portal:intern_worksite_registration' %}" {% if request.resolver_match.url_name == 'intern_worksite_registration' %}class="is-active" aria-current="page"{% endif %}>
-      <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></svg>
-      <span>Worksite</span>
-    </a>
-    <a href="{% url 'portal:profile' %}" {% if request.resolver_match.url_name == 'profile' %}class="is-active" aria-current="page"{% endif %}>
-      <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>
-      <span>Profile</span>
-    </a>
-  </nav>
-  {% endif %}
   <script>
     const menuToggle = document.querySelector(".menu-toggle");
     const drawerClose = document.querySelector(".drawer-close");
@@ -166,9 +144,7 @@
       drawer?.setAttribute("aria-hidden", String(!isOpen && isMobile));
       if (drawer) drawer.inert = !isOpen && isMobile;
       const appMain = document.querySelector(".app-main");
-      const bottomNavigation = document.querySelector(".mobile-bottom-nav");
       if (appMain) appMain.inert = isOpen && isMobile;
-      if (bottomNavigation) bottomNavigation.inert = isOpen && isMobile;
       if (isOpen) {
         (drawerClose && drawerClose.getClientRects().length ? drawerClose : sidebar.querySelector(".main-nav a"))?.focus();
       } else if (wasOpen && window.matchMedia("(max-width: 48rem)").matches) {

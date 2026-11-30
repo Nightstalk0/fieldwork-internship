@@ -213,16 +213,16 @@ class InternWorksiteRequestForm(forms.ModelForm):
             self.fields.pop("application")
             return
 
-        accepted_applications = Application.objects.filter(
+        accepted_applications = Application.objects.active_placements().filter(
             intern=intern,
-            status=Application.Status.ACCEPTED,
-        ).select_related("posting__company").order_by("-updated_at", "-pk")
+        ).select_related("company", "posting__company").order_by("-updated_at", "-pk")
         if accepted_applications.exists():
             self.fields["application"].queryset = accepted_applications
             self.fields["application"].required = True
             self.fields["application"].label_from_instance = (
                 lambda application: (
-                    f"{application.posting.company.company_name} — {application.posting.title}"
+                    f"{application.company.company_name or application.company.organization}"
+                    + (f" — {application.posting.title}" if application.posting_id else "")
                 )
             )
         else:
@@ -368,6 +368,41 @@ class ApplicationSubmissionForm(forms.ModelForm):
                 "accept": ".pdf,.docx,.png,.jpg,.jpeg,.webp",
             }),
         }
+
+
+class CompanyApplicationDecisionForm(forms.Form):
+    rejection_reason = forms.CharField(
+        required=False,
+        max_length=1000,
+        widget=forms.Textarea(attrs={"rows": 3, "maxlength": 1000}),
+    )
+
+    def clean_rejection_reason(self):
+        return self.cleaned_data.get("rejection_reason", "").strip()
+
+    def clean(self):
+        cleaned_data = super().clean()
+        if not cleaned_data.get("rejection_reason"):
+            self.add_error("rejection_reason", "Add a short reason so the Intern understands the decision.")
+        return cleaned_data
+
+
+class PlacementAdminReviewForm(forms.Form):
+    decision = forms.ChoiceField(choices=(("approve", "Approve placement"), ("reject", "Reject placement")))
+    review_reason = forms.CharField(
+        required=False,
+        max_length=1000,
+        widget=forms.Textarea(attrs={"rows": 3, "maxlength": 1000}),
+    )
+
+    def clean_review_reason(self):
+        return self.cleaned_data.get("review_reason", "").strip()
+
+    def clean(self):
+        cleaned_data = super().clean()
+        if cleaned_data.get("decision") == "reject" and not cleaned_data.get("review_reason"):
+            self.add_error("review_reason", "Add a reason for rejecting this placement.")
+        return cleaned_data
 
 
 class ScorecardSelectionForm(forms.Form):

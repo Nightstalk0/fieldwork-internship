@@ -33,12 +33,12 @@
 </section>
 <div class="content-grid">
   <section class="panel panel-card">
-    <h2>Opportunities &amp; applicants</h2>
-    <p class="muted">Publish internship roles ({{ published_posting_count }} active) and review incoming intern applications.</p>
+    <h2>Applications &amp; placements</h2>
+    <p class="muted">Review direct Intern applications and manage approved placements.</p>
     <div class="panel-actions">
       <a class="button button-primary" href="{% url 'portal:applicant_screening' %}">Screen applicants ({{ pending_application_count }})</a>
-      <a class="button button-secondary" href="{% url 'portal:posting_create' %}">Post opportunity</a>
       <a class="button button-secondary" href="{% url 'portal:company_applications' %}">All applications</a>
+      <a class="button button-secondary" href="{% url 'portal:company_interns' %}">Assigned interns</a>
     </div>
   </section>
   <section class="panel panel-card">

@@ -8,9 +8,9 @@
     {% for worksite in intern_worksites %}
     <article class="weekly-report-entry">
       <p class="status status-good">Approved · Official attendance geofence</p>
-      <p><strong>{% if worksite.application_id %}{{ worksite.application.posting.company.company_name }} · {% endif %}{{ worksite.name }}</strong></p>
+      <p><strong>{% if worksite.application_id %}{{ worksite.application.company.company_name|default:worksite.application.company.organization }} · {% endif %}{{ worksite.name }}</strong></p>
       <p>{{ worksite.address }}</p>
-      <p class="muted">Approved location status: {{ worksite.get_approval_status_display }} · Official attendance geofence radius: 100 m</p>
+      <p class="muted">Approved location status: {{ worksite.get_approval_status_display }} · Official attendance geofence radius: {{ worksite.radius_meters }} m</p>
       <p class="muted">Coordinates: {{ worksite.latitude }}, {{ worksite.longitude }}{% if worksite.reported_accuracy_meters %} · Reported setup accuracy: ±{{ worksite.reported_accuracy_meters }} m{% endif %}</p>
       <div
         class="worksite-map intern-approved-worksite-map"
@@ -82,7 +82,7 @@
     </form>
   </details>
   {% else %}
-  <p class="status status-neutral">Submission locked. {% if pending_intern_worksite %}Your location is awaiting Admin review.{% else %}Only Admin can request a new submission or correction.{% endif %}</p>
+  <p class="status status-neutral">The submission is locked. {% if pending_intern_worksite %}Your location is awaiting Admin review.{% else %}Only Admin can request a new submission or correction.{% endif %}</p>
   {% endif %}
 </section>
 {% endblock %}

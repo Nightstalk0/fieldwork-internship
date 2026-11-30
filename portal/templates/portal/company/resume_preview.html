@@ -5,7 +5,7 @@
   <div>
     <p class="eyebrow">APPLICANT RESUME</p>
     <h1>{{ application.intern.user.get_full_name|default:application.intern.user.username }}</h1>
-    <p class="muted">{{ application.posting.title }} · {{ application.resume.name|cut:"applications/" }}</p>
+    <p class="muted">{% if application.posting_id %}{{ application.posting.title }}{% else %}Direct Company application{% endif %} · {{ application.resume.name|cut:"applications/" }}</p>
   </div>
   <a class="button button-secondary" href="{% url 'portal:company_application_resume' application.pk 'download' %}">Download original</a>
 </div>

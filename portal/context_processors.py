@@ -49,8 +49,8 @@ def portal_context(request):
 
         company_logs = AttendanceLog.objects.filter(
             intern__placement_type="platform",
-            intern__applications__posting__company__user=request.user,
-            intern__applications__status=Application.Status.ACCEPTED,
+            intern__applications__company__user=request.user,
+            intern__applications__in=Application.objects.active_placements().filter(company__user=request.user),
         ).distinct()
         return {
             "pending_dtr_count": pending_attendance_approval_count(company_logs),

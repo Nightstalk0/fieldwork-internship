@@ -14,7 +14,7 @@
 </div>
 <section class="metric-grid">
   <div class="metric metric-wide">
-    <span><i class="metric-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></i> Approved OJT hours</span>
+    <span><i class="metric-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></i> Approved hours (OJT)</span>
     <strong>{{ completed_hours }} <small class="muted">/ {{ rendered_hours_cap }} hrs</small></strong>
     <progress class="metric-progress" max="486" value="{{ completed_hours }}" aria-label="OJT hours progress"></progress>
     <small>{{ remaining_hours }} hrs remaining · {{ completion_percent }}% complete</small>
@@ -27,7 +27,7 @@
   <div class="metric">
     <span><i class="metric-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18M5 21V7l7-4 7 4v14M10 21v-4h4v4"/></svg></i> Placement</span>
     <strong><span class="status {% if placement_label == 'Active Placement' or placement_label == 'External Placement' %}status-good{% else %}status-neutral{% endif %}">{{ placement_label }}</span></strong>
-    <small>{{ placement_company }}{% if intern.placement_type != 'external' %} · <a href="{% url 'portal:postings' %}">Opportunities ({{ application_count }})</a>{% endif %}</small>
+    <small>{{ placement_company }}{% if intern.placement_type != 'external' %} · <a href="{% url 'portal:intern_applications' %}">Applications ({{ application_count }})</a>{% endif %}</small>
   </div>
   <div class="metric">
     <span><i class="metric-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></svg></i> Worksite &amp; Face</span>

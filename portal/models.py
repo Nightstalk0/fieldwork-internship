@@ -513,6 +513,20 @@ class Posting(models.Model):
         return self.title
 
 
+class ApplicationQuerySet(models.QuerySet):
+    def active_placements(self):
+        return self.filter(status="accepted").filter(
+            Q(admin_review_required=False) | Q(placement_verified_at__isnull=False)
+        )
+
+    def waiting_for_admin_review(self):
+        return self.filter(
+            status="accepted",
+            admin_review_required=True,
+            placement_verified_at__isnull=True,
+        )
+
+
 class Application(models.Model):
     class Status(models.TextChoices):
         SUBMITTED = "submitted", "Submitted"
@@ -522,16 +536,103 @@ class Application(models.Model):
         WITHDRAWN = "withdrawn", "Withdrawn"
 
     intern = models.ForeignKey(InternProfile, on_delete=models.CASCADE, related_name="applications")
-    posting = models.ForeignKey(Posting, on_delete=models.CASCADE, related_name="applications")
+    company = models.ForeignKey(
+        CompanyProfile,
+        on_delete=models.CASCADE,
+        related_name="application_records",
+    )
+    # Nullable for direct applications. Historical opportunity applications keep
+    # their Posting reference and are backfilled with the same Company.
+    posting = models.ForeignKey(
+        Posting,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="applications",
+    )
+    assigned_worksite = models.ForeignKey(
+        WorksiteLocation,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="assigned_applications",
+    )
     cover_letter = models.TextField(blank=True, validators=[MaxLengthValidator(3000)])
     resume = models.FileField(upload_to="applications/%Y/%m/", validators=[ResumeFileValidator()], blank=True)
     status = models.CharField(max_length=12, choices=Status.choices, default=Status.SUBMITTED, db_index=True)
+    rejection_reason = models.TextField(blank=True, default="")
+    admin_review_required = models.BooleanField(default=False)
+    placement_verified_at = models.DateTimeField(null=True, blank=True)
+    placement_verified_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="placements_verified",
+    )
+    admin_review_reason = models.TextField(blank=True, default="")
     submitted_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+    objects = ApplicationQuerySet.as_manager()
+
+    def clean_fields(self, exclude=None):
+        # Historical Posting applications can still be submitted through the
+        # compatibility route. Resolve their Company before required-field
+        # validation runs for the new direct-application relation.
+        if self.posting_id and self.company_id is None:
+            self.company_id = self.posting.company_id
+        super().clean_fields(exclude=exclude)
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=("intern", "posting"), name="uniq_application_intern_posting")]
+        constraints = [
+            models.UniqueConstraint(fields=("intern", "posting"), name="uniq_application_intern_posting"),
+            models.UniqueConstraint(
+                fields=("intern", "company"),
+                condition=Q(
+                    posting__isnull=True,
+                    status__in=("submitted", "reviewing", "accepted"),
+                ),
+                name="uniq_active_direct_company_application",
+            ),
+        ]
         ordering = ("-submitted_at",)
+
+    def clean(self):
+        super().clean()
+        if self.posting_id:
+            if self.company_id is None:
+                self.company_id = self.posting.company_id
+            elif self.posting.company_id != self.company_id:
+                raise ValidationError({"posting": "This opportunity belongs to another Company."})
+        if self.assigned_worksite_id:
+            worksite = self.assigned_worksite
+            if (
+                worksite.company_id != self.company_id
+                or worksite.intern_id is not None
+                or worksite.approval_status != WorksiteLocation.ApprovalStatus.APPROVED
+                or not worksite.is_active
+            ):
+                raise ValidationError({"assigned_worksite": "Choose an active, approved worksite owned by this Company."})
+
+    def save(self, *args, **kwargs):
+        if self.posting_id and self.company_id is None:
+            self.company_id = self.posting.company_id
+        super().save(*args, **kwargs)
+
+    @property
+    def placement_approved(self):
+        return (
+            self.status == self.Status.ACCEPTED
+            and (not self.admin_review_required or self.placement_verified_at is not None)
+        )
+
+    @property
+    def is_waiting_for_admin_review(self):
+        return (
+            self.status == self.Status.ACCEPTED
+            and self.admin_review_required
+            and self.placement_verified_at is None
+        )
 
 
 class AttendanceLog(models.Model):

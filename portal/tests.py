@@ -1,5 +1,6 @@
 import base64
 import tempfile
+from pathlib import Path
 from datetime import datetime, timedelta, timezone as datetime_timezone
 from decimal import Decimal
 from io import BytesIO
@@ -133,17 +134,13 @@ class PortalWorkflowTests(TestCase):
 
         self.assertContains(response, 'id="sidebar-content" aria-hidden="true" inert')
         for route_name in (
-            "intern_dashboard", "postings", "attendance", "daily_report",
+            "intern_dashboard", "company_directory", "intern_applications", "attendance", "daily_report",
             "intern_worksite_registration", "intern_face_enrollment", "accreditation", "profile",
         ):
             self.assertContains(response, reverse(f"portal:{route_name}"))
         self.assertNotContains(response, reverse("portal:coordinator_users"))
         self.assertNotContains(response, reverse("portal:company_profile"))
-        self.assertContains(response, "Home")
-        self.assertContains(response, "Attendance")
-        self.assertContains(response, "Reports")
-        self.assertContains(response, "Worksite")
-        self.assertContains(response, "Profile")
+        self.assertNotContains(response, 'class="mobile-bottom-nav"')
 
     def test_mobile_drawer_renders_company_navigation_without_admin_links(self):
         self.client.force_login(self.company_user)
@@ -151,7 +148,7 @@ class PortalWorkflowTests(TestCase):
         response = self.client.get(reverse("portal:company_dashboard"))
 
         for route_name in (
-            "company_dashboard", "applicant_screening", "company_applications", "posting_create",
+            "company_dashboard", "applicant_screening", "company_applications", "company_interns",
             "company_dtr_queue", "company_dtr_summary", "company_attendance_history", "company_daily_reports",
             "company_scorecards", "company_worksites", "company_profile",
         ):
@@ -170,7 +167,7 @@ class PortalWorkflowTests(TestCase):
         response = self.client.get(reverse("portal:coordinator_dashboard"))
 
         for route_name in (
-            "coordinator_dashboard", "admin_verify", "coordinator_users", "admin_approvals",
+            "coordinator_dashboard", "admin_verify", "coordinator_users", "admin_approvals", "admin_placement_approvals",
             "admin_face_approvals", "coordinator_face_enrollment", "dtr_queue",
             "coordinator_daily_reports", "coordinator_dtr_summary", "worksite_management", "coordinator_external_worksites",
             "admin_daily_reports", "scorecards", "analytics", "admin_audit",
@@ -496,7 +493,7 @@ class PortalWorkflowTests(TestCase):
 
         admin_approvals = self.client.get(reverse("portal:admin_approvals"))
         admin_content = admin_approvals.content.decode()
-        self.assertNotIn("External worksites", admin_content)
+        self.assertContains(admin_approvals, reverse("portal:coordinator_external_worksites"))
         admin_link_start = admin_content.index('href="/admin/approvals/"')
         admin_link = admin_content[admin_link_start:admin_content.index("</a>", admin_link_start)]
         self.assertIn("Approval Center", admin_link)
@@ -660,7 +657,7 @@ class PortalWorkflowTests(TestCase):
         self.assertContains(admin_response, 'id="worksite-map"')
         self.assertContains(admin_response, 'id="id_address"')
         self.assertContains(admin_response, 'id="search-worksite-address"')
-        self.assertContains(admin_response, "nominatim.openstreetmap.org/search")
+        self.assertContains(admin_response, 'src="/static/js/nominatim-address-search.js"')
         self.assertContains(admin_response, "tile.openstreetmap.fr/hot")
         self.assertContains(admin_response, "OpenStreetMap France")
         self.assertNotContains(admin_response, "maps.googleapis.com")
@@ -739,13 +736,16 @@ class PortalWorkflowTests(TestCase):
         self.assertContains(worksite_page, 'id="id_latitude"')
         self.assertContains(worksite_page, 'id="id_longitude"')
         self.assertContains(worksite_page, 'id="intern-worksite-map"')
-        self.assertContains(worksite_page, 'countrycodes: "ph"')
+        self.assertContains(worksite_page, 'src="/static/js/nominatim-address-search.js"')
+        nominatim_script = (Path(__file__).resolve().parent.parent / "static" / "js" / "nominatim-address-search.js").read_text(encoding="utf-8")
+        self.assertIn('countryCodes = "ph"', nominatim_script)
+        self.assertIn("nominatim.openstreetmap.org/search", nominatim_script)
+        self.assertIn('"accept-language": "en-PH,en"', nominatim_script)
         self.assertContains(worksite_page, "tile.openstreetmap.fr/hot")
         self.assertContains(worksite_page, 'role="listbox"')
         self.assertContains(worksite_page, 'setAttribute("role", "option")')
         self.assertContains(worksite_page, 'internWorksiteMarker.on("dragend"')
-        self.assertContains(worksite_page, 'nominatim.openstreetmap.org/reverse')
-        self.assertContains(worksite_page, '"accept-language": "en-PH,en"')
+        self.assertIn("nominatim.openstreetmap.org/reverse", nominatim_script)
         self.assertContains(worksite_page, "await reverseGeocodeWorksiteAddress(latitude, longitude, accuracy)")
         self.assertContains(worksite_page, "addressField.value = readableAddress")
         self.assertContains(worksite_page, "Your existing address was kept.")
@@ -969,9 +969,9 @@ class PortalWorkflowTests(TestCase):
         self.assertEqual(self.client.get(reverse("portal:admin_approvals")).status_code, 403)
         self.assertEqual(self.client.get(external_sites_url).status_code, 403)
         company_page = self.client.get(reverse("portal:company_worksites"))
-        self.assertEqual(company_page.status_code, 200)
-        self.assertNotContains(company_page, "Admin approvals")
-        self.assertNotContains(company_page, "Approval Center")
+        self.assertEqual(company_page.status_code, 403)
+        self.assertNotIn("Admin approvals", company_page.content.decode())
+        self.assertNotIn("Approval Center", company_page.content.decode())
 
     def test_admin_worksite_review_displays_map_and_requires_reason_for_corrections(self):
         self._complete_intern_details()
@@ -1490,7 +1490,7 @@ class PortalWorkflowTests(TestCase):
         self.assertEqual(response.context["company_count"], 1)
         self.assertNotIn(coordinator.pk, [user.pk for user in response.context["users_page"]])
         response_html = response.content.decode()
-        table_html = response_html[response_html.index('<div class="table-wrap">'):]
+        table_html = response_html[response_html.index('<div class="table-wrap'):]
         self.assertNotIn(coordinator.username, table_html)
 
         admin_search = self.client.get(url, {"q": coordinator.username})
@@ -1500,7 +1500,7 @@ class PortalWorkflowTests(TestCase):
         self.assertEqual(company_filter.context["users_page"].paginator.count, 1)
         self.assertEqual(company_filter.context["users_page"].object_list[0].pk, self.company_user.pk)
         company_html = company_filter.content.decode()
-        company_table = company_html[company_html.index('<div class="table-wrap">'):]
+        company_table = company_html[company_html.index('<div class="table-wrap'):]
         self.assertNotIn(coordinator.username, company_table)
         self.assertNotContains(company_filter, "OJT hours")
 
@@ -1688,7 +1688,8 @@ class PortalWorkflowTests(TestCase):
         self.assertContains(intern_page, "Attendance</a>")
         self.assertContains(intern_page, "Daily reports</a>")
         self.assertContains(intern_page, "Worksite Location</a>")
-        self.assertContains(intern_page, "Profile &amp; face enrollment</a>")
+        self.assertContains(intern_page, "Face enrollment</a>")
+        self.assertContains(intern_page, "Profile</a>")
         self.assertContains(intern_page, "Sign out")
         self.assertNotContains(intern_page, "Approval Center")
         self.assertNotContains(intern_page, "User Directory")
@@ -3684,6 +3685,148 @@ class PortalWorkflowTests(TestCase):
         self.assertRedirects(response, reverse("portal:applicant_screening"))
         application.refresh_from_db()
         self.assertEqual(application.status, Application.Status.ACCEPTED)
+        self.assertTrue(application.admin_review_required)
+        self.assertTrue(application.is_waiting_for_admin_review)
+
+    def test_verified_company_directory_and_direct_application(self):
+        hidden_user = User.objects.create_user(
+            username="unverified-directory-company",
+            password="Safe-example-Password-927!",
+            role=User.Role.COMPANY,
+        )
+        hidden_company = CompanyProfile.objects.get(user=hidden_user)
+        self.client.force_login(self.intern_user)
+
+        directory = self.client.get(reverse("portal:company_directory"))
+        self.assertContains(directory, self.company.organization)
+        self.assertNotContains(directory, hidden_company.organization)
+        response = self.client.post(
+            reverse("portal:apply_to_company", args=(self.company.pk,)),
+            {"cover_letter": "I would like to apply."},
+        )
+
+        self.assertRedirects(response, reverse("portal:intern_applications"))
+        application = Application.objects.get(intern=self.intern, company=self.company)
+        self.assertIsNone(application.posting_id)
+        self.assertEqual(application.status, Application.Status.SUBMITTED)
+
+        duplicate = self.client.post(
+            reverse("portal:apply_to_company", args=(self.company.pk,)),
+            {"cover_letter": "Duplicate"},
+        )
+        self.assertRedirects(duplicate, reverse("portal:intern_applications"))
+        self.assertEqual(Application.objects.filter(intern=self.intern, company=self.company).count(), 1)
+
+    def test_company_rejection_requires_reason_and_stays_company_scoped(self):
+        application = Application.objects.create(intern=self.intern, posting=self.posting)
+        self.client.force_login(self.company_user)
+
+        missing_reason = self.client.post(
+            reverse("portal:application_decide", args=(application.pk, "reject")),
+            {},
+        )
+        self.assertRedirects(missing_reason, reverse("portal:applicant_screening"))
+        application.refresh_from_db()
+        self.assertEqual(application.status, Application.Status.SUBMITTED)
+
+        response = self.client.post(
+            reverse("portal:application_decide", args=(application.pk, "reject")),
+            {"rejection_reason": "The current placement needs a different schedule."},
+        )
+        self.assertRedirects(response, reverse("portal:applicant_screening"))
+        application.refresh_from_db()
+        self.assertEqual(application.status, Application.Status.REJECTED)
+        self.assertEqual(application.rejection_reason, "The current placement needs a different schedule.")
+
+    def test_admin_approves_company_placement_and_references_company_worksite(self):
+        application = Application.objects.create(
+            intern=self.intern,
+            company=self.company,
+            status=Application.Status.ACCEPTED,
+            admin_review_required=True,
+        )
+        admin = User.objects.create_user(
+            username="placement-admin",
+            password="Safe-example-Password-927!",
+            role=User.Role.COORDINATOR,
+        )
+        worksite = WorksiteLocation.objects.create(
+            company=self.company,
+            name="Approved Company Office",
+            address="100 Test Road",
+            latitude="14.600000",
+            longitude="121.000000",
+            radius_meters=100,
+            approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
+            is_active=True,
+            reviewed_by=admin,
+            created_by=admin,
+        )
+        self.client.force_login(admin)
+
+        response = self.client.post(
+            reverse("portal:admin_placement_approvals"),
+            {"application_id": application.pk, "decision": "approve", "review_reason": "Institutional details checked."},
+        )
+
+        self.assertRedirects(response, reverse("portal:admin_placement_approvals"))
+        application.refresh_from_db()
+        self.assertTrue(application.placement_approved)
+        self.assertEqual(application.assigned_worksite_id, worksite.pk)
+        self.assertEqual(_worksites_for_attendance(self.intern).first().pk, worksite.pk)
+        self.client.force_login(self.company_user)
+        assigned_interns = self.client.get(reverse("portal:company_interns"))
+        self.assertContains(assigned_interns, self.intern_user.get_full_name() or self.intern_user.username)
+        self.assertContains(assigned_interns, worksite.name)
+
+    def test_admin_approved_placement_without_company_worksite_allows_manual_request(self):
+        application = Application.objects.create(
+            intern=self.intern,
+            company=self.company,
+            status=Application.Status.ACCEPTED,
+            admin_review_required=True,
+        )
+        application.placement_verified_at = timezone.now()
+        application.save(update_fields=("placement_verified_at",))
+        self.client.force_login(self.intern_user)
+
+        page = self.client.get(reverse("portal:intern_worksite_registration"))
+        self.assertContains(page, "Submit OJT worksite for approval")
+        response = self.client.post(reverse("portal:intern_worksite_registration"), {
+            "application": application.pk,
+            "name": "Intern training site",
+            "address": "200 Sample Avenue",
+            "latitude": "14.600000",
+            "longitude": "121.000000",
+            "reported_accuracy_meters": "20",
+            "confirm_location": "on",
+        })
+        self.assertRedirects(response, reverse("portal:intern_worksite_registration"))
+        worksite = WorksiteLocation.objects.get(intern=self.intern, application=application)
+        self.assertEqual(worksite.approval_status, WorksiteLocation.ApprovalStatus.PENDING)
+        self.assertFalse(worksite.is_active)
+
+    def test_company_cannot_read_other_company_application_records(self):
+        self.intern_user.first_name = "Private"
+        self.intern_user.last_name = "Applicant"
+        self.intern_user.save(update_fields=("first_name", "last_name"))
+        application = Application.objects.create(intern=self.intern, posting=self.posting)
+        outsider_user = User.objects.create_user(
+            username="other-verified-company",
+            password="Safe-example-Password-927!",
+            role=User.Role.COMPANY,
+        )
+        outsider = CompanyProfile.objects.get(user=outsider_user)
+        outsider.verified = True
+        outsider.save(update_fields=("verified",))
+        self.client.force_login(outsider_user)
+
+        listing = self.client.get(reverse("portal:company_applications"))
+        detail = self.client.get(reverse("portal:company_application_resume", args=(application.pk, "download")))
+
+        self.assertNotContains(listing, "Private Applicant")
+        self.assertEqual(detail.status_code, 404)
+
 
     def test_company_cannot_decide_another_company_application(self):
         other_user = User.objects.create_user(
@@ -4524,6 +4667,7 @@ class PortalWorkflowTests(TestCase):
         )
         other_company = CompanyProfile.objects.get(user=other_company_user)
         other_company.company_name = "Other Tech"
+        other_company.verified = True
         other_company.save()
         other_posting = Posting.objects.create(
             company=other_company,
@@ -4536,7 +4680,7 @@ class PortalWorkflowTests(TestCase):
         # Intern browses, searches, sees course match, and applies to both postings before acceptance
         self.client.force_login(self.intern_user)
         dash = self.client.get(reverse("portal:intern_dashboard"))
-        self.assertContains(dash, reverse("portal:postings"))
+        self.assertContains(dash, reverse("portal:company_directory"))
         self.assertContains(dash, "Pending Placement")
 
         opp_page = self.client.get(reverse("portal:postings"), {"q": "Backend"})
@@ -4553,7 +4697,8 @@ class PortalWorkflowTests(TestCase):
         self.client.force_login(self.company_user)
         comp_dash = self.client.get(reverse("portal:company_dashboard"))
         self.assertContains(comp_dash, reverse("portal:applicant_screening"))
-        self.assertContains(comp_dash, reverse("portal:posting_create"))
+        self.assertContains(comp_dash, reverse("portal:company_interns"))
+        self.assertNotContains(comp_dash, reverse("portal:posting_create"))
         self.assertContains(comp_dash, reverse("portal:company_profile"))
         self.client.post(reverse("portal:application_decide", args=(app_one.pk, "accept")))
         app_one.refresh_from_db()
@@ -4562,14 +4707,14 @@ class PortalWorkflowTests(TestCase):
         # Company 2 cannot accept app_two because intern already has an accepted placement
         self.client.force_login(other_company_user)
         conflict = self.client.post(reverse("portal:application_decide", args=(app_two.pk, "accept")), follow=True)
-        self.assertContains(conflict, "already has an accepted internship placement")
+        self.assertContains(conflict, "already has an accepted placement")
         app_two.refresh_from_db()
         self.assertEqual(app_two.status, Application.Status.SUBMITTED)
 
-        # Intern sees Active Placement on dashboard and My applications on opportunities page
+        # Company acceptance remains pending until institutional Admin review.
         self.client.force_login(self.intern_user)
         updated_dash = self.client.get(reverse("portal:intern_dashboard"))
-        self.assertContains(updated_dash, "Active Placement")
+        self.assertContains(updated_dash, "Pending Admin Approval")
         updated_opp = self.client.get(reverse("portal:postings"))
         self.assertContains(updated_opp, "My applications &amp; placement")
         self.assertContains(updated_opp, "You already have an accepted internship placement.")

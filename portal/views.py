@@ -33,7 +33,7 @@ from zipfile import BadZipFile, LargeZipFile, ZipFile
 
 from accounts.models import User
 
-from .forms import ApplicationSubmissionForm, CompanyProfileForm, DailyReportForm, DailyReportReviewForm, InternProfileForm, InternWorksiteRequestForm, PostingForm, ScorecardForm, ScorecardSelectionForm, WorksiteLocationForm
+from .forms import ApplicationSubmissionForm, CompanyApplicationDecisionForm, CompanyProfileForm, DailyReportForm, DailyReportReviewForm, InternProfileForm, InternWorksiteRequestForm, PlacementAdminReviewForm, PostingForm, ScorecardForm, ScorecardSelectionForm, WorksiteLocationForm
 from .models import AcademicPeriod, Application, AttendanceFaceCapture, AttendanceLog, AuditLog, CompanyProfile, DailyReport, FACE_CONSENT_VERSION, FaceEnrollment, FaceEnrollmentSubmission, FaceReenrollmentRequest, INSTITUTION_NAME, InternProfile, OJT_RENDERED_HOURS_CAP, Posting, RiskAssessment, Scorecard, WorksiteLocation, pending_attendance_approval_count
 from .utils import attendance_pdf, audit, certificate_pdf, haversine_distance_km, haversine_distance_meters
 from ml_engine.face_capture import FaceCaptureError, decode_camera_image, encode_camera_image
@@ -248,7 +248,7 @@ def intern_dashboard(request):
     remaining_hours = round(max(OJT_RENDERED_HOURS_CAP - completed_hours, 0), 2)
     accepted_app = intern.applications.filter(
         status=Application.Status.ACCEPTED,
-    ).select_related("posting__company").first()
+    ).select_related("company", "posting").order_by("-submitted_at").first()
     active_worksite = _worksites_for_attendance(intern).first()
     pending_worksite = intern.attendance_worksites.filter(
         approval_status=WorksiteLocation.ApprovalStatus.PENDING,
@@ -258,9 +258,11 @@ def intern_dashboard(request):
         placement_company = intern.external_host or "External placement (host not yet entered)"
         placement_label = "External Placement"
     elif accepted_app:
-        company = accepted_app.posting.company
-        placement_company = f"{company.company_name or company.organization} — {accepted_app.posting.title}"
-        placement_label = "Active Placement"
+        company = accepted_app.company
+        placement_company = company.company_name or company.organization
+        if accepted_app.posting_id:
+            placement_company += f" — {accepted_app.posting.title}"
+        placement_label = "Pending Admin Approval" if accepted_app.is_waiting_for_admin_review else "Active Placement"
     else:
         placement_company = "No active company placement yet"
         placement_label = "Pending Placement"
@@ -387,10 +389,7 @@ def _intern_profile_context(intern, *, form=None):
 
 
 def _intern_worksite_context(intern, *, worksite_form=None):
-    accepted_applications = Application.objects.filter(
-        intern=intern,
-        status=Application.Status.ACCEPTED,
-    )
+    accepted_applications = Application.objects.active_placements().filter(intern=intern)
     approved_worksites = list(intern.attendance_worksites.filter(
         is_active=True,
         approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
@@ -398,12 +397,27 @@ def _intern_worksite_context(intern, *, worksite_form=None):
         Q(application__in=accepted_applications)
         if accepted_applications.exists()
         else Q(application__isnull=True)
-    ).select_related("company", "application__posting__company")
+    ).select_related("company", "application__company")
         .order_by("name", "pk")
+    )
+    assigned_company_worksites = list(
+        accepted_applications.filter(
+            assigned_worksite__is_active=True,
+            assigned_worksite__approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
+        ).select_related("assigned_worksite").values_list("assigned_worksite", flat=True)
+    )
+    assigned_company_worksites = list(
+        WorksiteLocation.objects.filter(pk__in=assigned_company_worksites)
+        .select_related("company")
+        .order_by("name", "pk")
+    )
+    known_worksite_ids = {worksite.pk for worksite in approved_worksites}
+    approved_worksites.extend(
+        worksite for worksite in assigned_company_worksites if worksite.pk not in known_worksite_ids
     )
     pending_intern_worksite = intern.attendance_worksites.filter(
         approval_status=WorksiteLocation.ApprovalStatus.PENDING,
-    ).select_related("application__posting__company").order_by("-created_at").first()
+    ).select_related("application__company", "application__posting").order_by("-created_at").first()
     latest_worksite_submission = intern.attendance_worksites.exclude(
         approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
         is_active=False,
@@ -424,6 +438,7 @@ def _intern_worksite_context(intern, *, worksite_form=None):
         "worksite_form": worksite_form or InternWorksiteRequestForm(intern=intern),
         "intern": intern,
         "intern_worksites": approved_worksites,
+        "assigned_company_worksites": assigned_company_worksites,
         "pending_intern_worksite": pending_intern_worksite,
         "latest_worksite_submission": latest_worksite_submission,
         "submission_locked": submission_locked,
@@ -455,14 +470,23 @@ def intern_worksite_registration(request):
                 approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
                 is_active=True,
             ).exists()
+            assigned_company_worksite_exists = Application.objects.active_placements().filter(
+                intern=locked_intern,
+                assigned_worksite__is_active=True,
+                assigned_worksite__approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
+            ).exists()
             latest_needs_action = latest_submission is not None and latest_submission.approval_status in (
                 WorksiteLocation.ApprovalStatus.REJECTED,
                 WorksiteLocation.ApprovalStatus.RESUBMISSION_REQUESTED,
             )
-            if pending_submission_exists or active_approved_exists and not latest_needs_action:
+            if (
+                pending_submission_exists
+                or assigned_company_worksite_exists
+                or active_approved_exists and not latest_needs_action
+            ):
                 messages.error(
                     request,
-                    "Your worksite submission is locked while it is pending or approved. Contact Admin for a correction or new submission.",
+                    "An approved worksite is already assigned or under review. Contact Admin for any worksite change.",
                 )
                 return redirect("portal:intern_worksite_registration")
             worksite = form.save(commit=False)
@@ -545,8 +569,7 @@ def company_worksites(request):
             Q(company=company, intern__isnull=True)
             | Q(
                 company__isnull=True,
-                application__posting__company=company,
-                application__status=Application.Status.ACCEPTED,
+                application__in=Application.objects.active_placements().filter(company=company),
             )
         )
         .distinct()
@@ -566,7 +589,7 @@ def company_worksites(request):
             "intern__user",
             "created_by",
             "reviewed_by",
-            "application__posting__company",
+            "application__company",
         ),
         "pending_worksite_count": pending_worksites.count() if is_admin else 0,
         "pending_worksite_label": "company worksite requests" if is_admin else "intern worksite requests",
@@ -595,16 +618,19 @@ def _worksite_management_redirect(request, *, status_filter="all", detail_worksi
 def _format_worksite_company_display(worksite):
     if worksite.company_id:
         return worksite.company.company_name or worksite.company.organization
-    if worksite.application_id and worksite.application.posting_id:
-        company = worksite.application.posting.company
-        return f"{company.company_name or company.organization} — {worksite.application.posting.title}"
+    if worksite.application_id:
+        company = worksite.application.company
+        label = company.company_name or company.organization
+        if worksite.application.posting_id:
+            label += f" — {worksite.application.posting.title}"
+        return label
     if worksite.intern_id:
         if worksite.intern.placement_type == InternProfile.PlacementType.EXTERNAL:
             return worksite.intern.external_host or "External placement"
         accepted = [
-            app.posting.company.company_name or app.posting.company.organization
+            app.company.company_name or app.company.organization
             for app in worksite.intern.applications.all()
-            if app.status == Application.Status.ACCEPTED
+            if app.placement_approved
         ]
         return ", ".join(sorted(set(accepted))) or "No assigned company"
     return "—"
@@ -714,6 +740,8 @@ def _handle_worksite_review_post(request, *, default_status_filter="all", detail
             "rejection_reason",
             "radius_meters",
         ))
+        if status == WorksiteLocation.ApprovalStatus.APPROVED and worksite.company_id:
+            _assign_new_company_worksite_to_existing_placements(worksite)
         audit_action = (
             "worksite.corrections_requested"
             if action == "request_worksite_corrections"
@@ -764,6 +792,7 @@ def worksite_management(request):
                 worksite.reviewed_by = request.user
                 worksite.reviewed_at = timezone.now()
                 worksite.save()
+                _assign_new_company_worksite_to_existing_placements(worksite)
                 audit(request.user, "worksite.enrolled_by_admin", worksite)
                 messages.success(request, f"{worksite.name} was registered as an approved Company worksite.")
                 return _worksite_management_redirect(request, status_filter="approved")
@@ -810,8 +839,8 @@ def worksite_management(request):
             | Q(intern__external_host__icontains=search)
             | Q(company__company_name__icontains=search)
             | Q(company__organization__icontains=search)
-            | Q(application__posting__company__company_name__icontains=search)
-            | Q(application__posting__company__organization__icontains=search)
+            | Q(application__company__company_name__icontains=search)
+            | Q(application__company__organization__icontains=search)
         )
 
     worksites_qs = worksites_qs.select_related(
@@ -819,9 +848,9 @@ def worksite_management(request):
         "intern__user",
         "created_by",
         "reviewed_by",
-        "application__posting__company",
+        "application__company",
     ).prefetch_related(
-        "intern__applications__posting__company",
+        "intern__applications__company",
     ).distinct().order_by("-created_at", "-pk")
 
     page = Paginator(worksites_qs, 15).get_page(request.GET.get("page"))
@@ -878,9 +907,9 @@ def worksite_detail(request, worksite_id):
             "intern__user",
             "created_by",
             "reviewed_by",
-            "application__posting__company",
+            "application__company",
         ).prefetch_related(
-            "intern__applications__posting__company",
+            "intern__applications__company",
         ),
         pk=worksite_id,
     )
@@ -901,7 +930,7 @@ def worksite_detail(request, worksite_id):
     if worksite.intern_id:
         related_history = WorksiteLocation.objects.filter(
             intern_id=worksite.intern_id,
-        ).exclude(pk=worksite.pk).select_related("reviewed_by", "application__posting__company").order_by("-created_at", "-pk")
+        ).exclude(pk=worksite.pk).select_related("reviewed_by", "application__company").order_by("-created_at", "-pk")
     elif worksite.company_id:
         related_history = WorksiteLocation.objects.filter(
             company_id=worksite.company_id,
@@ -1252,6 +1281,7 @@ def admin_approvals(request):
         status=DailyReport.Status.SUBMITTED,
     ).count()
     pending_company_verification_count = CompanyProfile.objects.filter(verified=False).count()
+    pending_placement_verification_count = Application.objects.waiting_for_admin_review().count()
 
     approval_categories = (
         {
@@ -1302,6 +1332,15 @@ def admin_approvals(request):
             "action_label": "Review",
             "detail_note": "Opens Company partner verification.",
         },
+        {
+            "slug": "placement-verification",
+            "title": "Intern Placement Approvals",
+            "description": "Company-accepted applications awaiting institutional placement review.",
+            "pending_count": pending_placement_verification_count,
+            "url": reverse("portal:admin_placement_approvals"),
+            "action_label": "Review",
+            "detail_note": "Company acceptance does not activate a placement until Admin approves it.",
+        },
     )
 
     return render(request, "portal/admin/approvals.html", {
@@ -1312,7 +1351,68 @@ def admin_approvals(request):
             + pending_dtr_count
             + pending_daily_report_count
             + pending_company_verification_count
+            + pending_placement_verification_count
         ),
+    })
+
+
+@admin_required
+@require_http_methods(["GET", "POST"])
+def admin_placement_approvals(request):
+    if request.method == "POST":
+        form = PlacementAdminReviewForm(request.POST)
+        application_id = request.POST.get("application_id")
+        if not form.is_valid():
+            messages.error(request, "Provide the requested review decision and reason.")
+            return redirect("portal:admin_placement_approvals")
+        candidate = get_object_or_404(
+            Application.objects.waiting_for_admin_review().select_related("intern"),
+            pk=application_id,
+        )
+        with transaction.atomic():
+            InternProfile.objects.select_for_update().get(pk=candidate.intern_id)
+            application = get_object_or_404(
+                Application.objects.select_for_update().select_related("company", "intern"),
+                pk=candidate.pk,
+                status=Application.Status.ACCEPTED,
+                admin_review_required=True,
+                placement_verified_at__isnull=True,
+            )
+            if form.cleaned_data["decision"] == "reject":
+                application.status = Application.Status.REJECTED
+                application.admin_review_reason = form.cleaned_data["review_reason"]
+                application.save(update_fields=("status", "admin_review_reason", "updated_at"))
+                audit(request.user, "placement.rejected_by_admin", application, reason=application.admin_review_reason)
+                messages.success(request, "The placement was rejected and the Intern was notified in their application status.")
+            else:
+                if Application.objects.filter(
+                    intern=application.intern,
+                    status=Application.Status.ACCEPTED,
+                ).exclude(pk=application.pk).exists():
+                    messages.error(request, "This Intern already has another active placement. Review that placement before approving this one.")
+                    return redirect("portal:admin_placement_approvals")
+                application.placement_verified_at = timezone.now()
+                application.placement_verified_by = request.user
+                application.admin_review_reason = form.cleaned_data["review_reason"]
+                application.save(update_fields=(
+                    "placement_verified_at", "placement_verified_by", "admin_review_reason", "updated_at",
+                ))
+                assigned_worksite = _assign_company_worksite_to_application(application)
+                audit(
+                    request.user,
+                    "placement.approved_by_admin",
+                    application,
+                    assigned_worksite_id=assigned_worksite.pk if assigned_worksite else None,
+                )
+                messages.success(request, "The Company placement was approved.")
+        return redirect("portal:admin_placement_approvals")
+
+    applications = Application.objects.waiting_for_admin_review().select_related(
+        "intern__user", "company__user", "posting",
+    ).order_by("submitted_at", "pk")
+    return render(request, "portal/admin/placement_approvals.html", {
+        "applications": applications,
+        "pending_count": applications.count(),
     })
 
 
@@ -1331,6 +1431,187 @@ def _face_embedding_is_duplicate(intern, new_embedding):
         if cosine_similarity(new_embedding, existing_embedding) >= COSINE_MATCH_THRESHOLD:
             return True
     return False
+
+
+@role_required(User.Role.INTERN)
+def company_directory(request):
+    companies = CompanyProfile.objects.filter(
+        verified=True,
+        user__is_active=True,
+        user__role=User.Role.COMPANY,
+        user__is_staff=False,
+        user__is_superuser=False,
+    ).annotate(
+        approved_worksite_count=Count(
+            "worksites",
+            filter=Q(
+                worksites__is_active=True,
+                worksites__intern__isnull=True,
+                worksites__approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
+            ),
+            distinct=True,
+        ),
+    )
+    search = request.GET.get("q", "").strip()
+    industry = request.GET.get("industry", "").strip()
+    if search:
+        companies = companies.filter(
+            Q(company_name__icontains=search)
+            | Q(organization__icontains=search)
+            | Q(industry_type__icontains=search)
+            | Q(city_municipality__icontains=search)
+            | Q(province__icontains=search)
+        )
+    if industry in CompanyProfile.IndustryType.values:
+        companies = companies.filter(industry_type=industry)
+    return render(request, "portal/intern/company_directory.html", {
+        "companies": companies.select_related("user").order_by("company_name", "organization"),
+        "search": search,
+        "selected_industry": industry,
+        "industry_choices": CompanyProfile.IndustryType.choices,
+    })
+
+
+@role_required(User.Role.INTERN)
+def company_detail(request, company_id):
+    company = get_object_or_404(
+        CompanyProfile.objects.select_related("user").annotate(
+            approved_worksite_count=Count(
+                "worksites",
+                filter=Q(
+                    worksites__is_active=True,
+                    worksites__intern__isnull=True,
+                    worksites__approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
+                ),
+                distinct=True,
+            ),
+        ),
+        pk=company_id,
+        verified=True,
+        user__is_active=True,
+        user__role=User.Role.COMPANY,
+        user__is_staff=False,
+        user__is_superuser=False,
+    )
+    intern = get_object_or_404(InternProfile, user=request.user)
+    if intern.placement_type == InternProfile.PlacementType.EXTERNAL:
+        messages.info(request, "External placements are managed with the OJT coordinator.")
+        return redirect("portal:intern_dashboard")
+    applications = intern.applications.filter(company=company).select_related("assigned_worksite").order_by("-submitted_at")
+    application = applications.first()
+    has_accepted_application = intern.applications.filter(status=Application.Status.ACCEPTED).exists()
+    has_pending_application = intern.applications.filter(
+        company=company,
+        status__in=(Application.Status.SUBMITTED, Application.Status.REVIEWING, Application.Status.ACCEPTED),
+    ).exists()
+    worksites = WorksiteLocation.objects.filter(
+        company=company,
+        intern__isnull=True,
+        is_active=True,
+        approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
+    ).order_by("name", "pk")
+    return render(request, "portal/intern/company_detail.html", {
+        "company": company,
+        "intern": intern,
+        "worksites": worksites,
+        "application": application,
+        "has_accepted_application": has_accepted_application,
+        "has_pending_application": has_pending_application,
+        "application_form": ApplicationSubmissionForm(),
+    })
+
+
+@role_required(User.Role.INTERN)
+def intern_applications(request):
+    intern = get_object_or_404(InternProfile, user=request.user)
+    applications = intern.applications.select_related(
+        "company",
+        "posting",
+        "assigned_worksite",
+    ).order_by("-submitted_at", "-pk")
+    return render(request, "portal/intern/applications.html", {"applications": applications})
+
+
+@role_required(User.Role.INTERN)
+@require_POST
+def apply_to_company(request, company_id):
+    company = get_object_or_404(
+        CompanyProfile.objects.select_related("user"),
+        pk=company_id,
+        verified=True,
+        user__is_active=True,
+        user__role=User.Role.COMPANY,
+        user__is_staff=False,
+        user__is_superuser=False,
+    )
+    intern = get_object_or_404(InternProfile, user=request.user)
+    if intern.placement_type == InternProfile.PlacementType.EXTERNAL:
+        messages.error(request, "External placements are managed with the OJT coordinator.")
+        return redirect("portal:company_directory")
+    form = ApplicationSubmissionForm(request.POST, request.FILES)
+    if not form.is_valid():
+        worksites = WorksiteLocation.objects.filter(
+            company=company,
+            intern__isnull=True,
+            is_active=True,
+            approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
+        )
+        return render(request, "portal/intern/company_detail.html", {
+            "company": company,
+            "worksites": worksites,
+            "application": intern.applications.filter(company=company).order_by("-submitted_at").first(),
+            "has_accepted_application": intern.applications.filter(status=Application.Status.ACCEPTED).exists(),
+            "has_pending_application": False,
+            "application_form": form,
+        })
+
+    try:
+        with transaction.atomic():
+            locked_intern = InternProfile.objects.select_for_update().get(pk=intern.pk)
+            if Application.objects.filter(
+                intern=locked_intern,
+                status=Application.Status.ACCEPTED,
+            ).exists():
+                messages.info(request, "You already have an accepted placement awaiting activation or Admin review.")
+                return redirect("portal:intern_applications")
+            if Application.objects.filter(
+                intern=locked_intern,
+                company=company,
+                status__in=(Application.Status.SUBMITTED, Application.Status.REVIEWING, Application.Status.ACCEPTED),
+            ).exists():
+                messages.info(request, "You already have an active application to this Company.")
+                return redirect("portal:intern_applications")
+            application = form.save(commit=False)
+            application.intern = locked_intern
+            application.company = company
+            application.admin_review_required = False
+            application.full_clean(validate_unique=False, validate_constraints=False)
+            application.save()
+    except ValidationError as error:
+        if hasattr(error, "message_dict"):
+            for field_name, errors in error.message_dict.items():
+                form.add_error(field_name if field_name in form.fields else None, errors)
+        else:
+            form.add_error(None, error.messages)
+        return render(request, "portal/intern/company_detail.html", {
+            "company": company,
+            "worksites": WorksiteLocation.objects.filter(
+                company=company,
+                intern__isnull=True,
+                is_active=True,
+                approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
+            ),
+            "application": None,
+            "has_accepted_application": False,
+            "has_pending_application": False,
+            "application_form": form,
+        })
+    except IntegrityError:
+        messages.info(request, "An active application to this Company already exists.")
+        return redirect("portal:intern_applications")
+    audit(request.user, "application.submitted", application)
+    messages.success(request, f"Your application to {company.company_name or company.organization} was submitted.")
+    return redirect("portal:intern_applications")
 
 
 @role_required(User.Role.INTERN)
@@ -1505,21 +1786,81 @@ def _worksites_for_attendance(intern):
     locations = WorksiteLocation.objects.filter(
         is_active=True,
         approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
-    ).select_related("company", "application__posting__company")
-    accepted_applications = Application.objects.filter(
-        intern=intern,
-        status=Application.Status.ACCEPTED,
-    )
+    ).select_related("company", "application__company", "application__posting")
+    accepted_applications = Application.objects.active_placements().filter(intern=intern)
     if accepted_applications.exists():
         return locations.filter(
-            intern=intern,
-            application__in=accepted_applications,
+            Q(intern=intern, application__in=accepted_applications)
+            | Q(assigned_applications__in=accepted_applications),
         ).order_by("-reviewed_at", "-created_at", "-pk")[:1]
+    if Application.objects.filter(intern=intern, status=Application.Status.ACCEPTED).exists():
+        # Company acceptance awaits Admin verification; no worksite may be used
+        # for attendance during that stage.
+        return locations.none()
     return locations.filter(
         company__isnull=True,
         intern=intern,
         application__isnull=True,
     ).order_by("-reviewed_at", "-created_at", "-pk")[:1]
+
+
+def _assign_company_worksite_to_application(application, worksite=None):
+    """Reference an approved Company site without copying or overwriting one."""
+    if not application.placement_approved or application.assigned_worksite_id:
+        return None
+    if WorksiteLocation.objects.filter(
+        intern=application.intern,
+        is_active=True,
+        approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
+    ).exists():
+        return None
+    if WorksiteLocation.objects.filter(
+        intern=application.intern,
+        approval_status=WorksiteLocation.ApprovalStatus.PENDING,
+    ).exists():
+        return None
+    if worksite is None:
+        worksite = WorksiteLocation.objects.filter(
+            company=application.company,
+            intern__isnull=True,
+            is_active=True,
+            approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
+        ).order_by("created_at", "pk").first()
+    if (
+        worksite is None
+        or worksite.company_id != application.company_id
+        or worksite.intern_id is not None
+        or not worksite.is_active
+        or worksite.approval_status != WorksiteLocation.ApprovalStatus.APPROVED
+    ):
+        return None
+    application.assigned_worksite = worksite
+    application.save(update_fields=("assigned_worksite", "updated_at"))
+    return worksite
+
+
+def _assign_new_company_worksite_to_existing_placements(worksite):
+    if (
+        worksite.company_id is None
+        or worksite.intern_id is not None
+        or not worksite.is_active
+        or worksite.approval_status != WorksiteLocation.ApprovalStatus.APPROVED
+    ):
+        return 0
+    assigned_count = 0
+    application_ids = Application.objects.active_placements().filter(
+        company_id=worksite.company_id,
+        assigned_worksite__isnull=True,
+    ).values_list("pk", "intern_id")
+    for application_id, intern_id in application_ids.iterator():
+        with transaction.atomic():
+            InternProfile.objects.select_for_update().get(pk=intern_id)
+            application = Application.objects.select_for_update().select_related(
+                "company", "intern"
+            ).filter(pk=application_id).first()
+            if application and _assign_company_worksite_to_application(application, worksite):
+                assigned_count += 1
+    return assigned_count
 
 
 def _attendance_location_status(worksites, latitude, longitude, accuracy_meters=None):
@@ -2227,7 +2568,7 @@ def attendance(request):
     assigned_company_name = ""
     if primary_worksite:
         if primary_worksite.application_id and primary_worksite.application.posting_id:
-            company = primary_worksite.application.posting.company
+            company = primary_worksite.application.company
             assigned_company_name = company.company_name or company.organization
         elif intern.placement_type == InternProfile.PlacementType.EXTERNAL:
             assigned_company_name = intern.external_host or ""
@@ -2658,8 +2999,7 @@ def accreditation(request):
 def accepted_company_interns(company):
     return _intern_profiles_base().filter(
         placement_type=InternProfile.PlacementType.PLATFORM,
-        applications__posting__company=company,
-        applications__status=Application.Status.ACCEPTED,
+        applications__in=Application.objects.active_placements().filter(company=company),
     ).select_related("user").distinct()
 
 
@@ -2686,7 +3026,7 @@ def _dtr_roster_context(request, interns, *, coordinator=False):
     selected_host = ""
     if coordinator:
         companies = CompanyProfile.objects.filter(
-            postings__applications__status=Application.Status.ACCEPTED,
+            application_records__in=Application.objects.active_placements(),
         ).distinct().order_by("organization")
         external_hosts = list(
             interns.filter(
@@ -2702,8 +3042,8 @@ def _dtr_roster_context(request, interns, *, coordinator=False):
                 return None, HttpResponseBadRequest("Invalid company filter.")
             selected_company = get_object_or_404(companies, pk=company_id)
             interns = interns.filter(
-                applications__posting__company=selected_company,
-                applications__status=Application.Status.ACCEPTED,
+                applications__company=selected_company,
+                applications__in=Application.objects.active_placements(),
             ).distinct()
         selected_host = request.GET.get("host", "")
         if selected_host:
@@ -2726,13 +3066,12 @@ def _dtr_roster_context(request, interns, *, coordinator=False):
     accepted_company_names = {}
     if coordinator:
         page_intern_ids = [intern.pk for intern in page.object_list]
-        applications = Application.objects.filter(
+        applications = Application.objects.active_placements().filter(
             intern_id__in=page_intern_ids,
-            status=Application.Status.ACCEPTED,
-        ).select_related("posting__company")
+        ).select_related("company")
         for application in applications:
             accepted_company_names.setdefault(application.intern_id, set()).add(
-                application.posting.company.organization,
+                application.company.company_name or application.company.organization,
             )
     for intern in page.object_list:
         intern.approved_rendered_hours = hours_by_intern.get(intern.pk, 0)
@@ -2925,10 +3264,10 @@ def coordinator_users(request):
                 | Q(intern_profile__course__icontains=search)
                 | Q(intern_profile__external_host__icontains=search)
                 | (
-                    Q(intern_profile__applications__status=Application.Status.ACCEPTED)
+                    Q(intern_profile__applications__in=Application.objects.active_placements())
                     & (
-                        Q(intern_profile__applications__posting__company__company_name__icontains=search)
-                        | Q(intern_profile__applications__posting__company__organization__icontains=search)
+                        Q(intern_profile__applications__company__company_name__icontains=search)
+                        | Q(intern_profile__applications__company__organization__icontains=search)
                     )
                 )
             )
@@ -2936,7 +3275,7 @@ def coordinator_users(request):
         users = users.order_by("last_name", "first_name", "username").distinct().select_related(
             "intern_profile__face_enrollment",
         ).prefetch_related(
-            "intern_profile__applications__posting__company",
+            "intern_profile__applications__company",
             "intern_profile__attendance_worksites",
         )
     else:
@@ -3005,7 +3344,7 @@ def coordinator_users(request):
                 user.directory_company_name = intern.external_host or "External placement"
             elif intern:
                 user.directory_company_name = ", ".join(sorted({
-                    application.posting.company.company_name or application.posting.company.organization
+                    application.company.company_name or application.company.organization
                     for application in intern.applications.all()
                     if application.status == Application.Status.ACCEPTED
                 })) or "—"
@@ -3239,7 +3578,7 @@ def company_dashboard(request):
     if company.verified:
         accepted_interns = accepted_company_interns(company)
         pending_application_count = Application.objects.filter(
-            posting__company=company,
+            company=company,
             status__in=(Application.Status.SUBMITTED, Application.Status.REVIEWING),
         ).count()
         dashboard_counts = {
@@ -3297,9 +3636,25 @@ def posting_create(request):
 def company_applications(request):
     company = get_object_or_404(CompanyProfile, user=request.user)
     applications = _mark_resume_preview_support(
-        Application.objects.filter(posting__company=company).select_related("intern__user", "posting")
+        Application.objects.filter(company=company).select_related("intern__user", "company", "posting")
     )
     return render(request, "portal/company/applications.html", {"applications": applications})
+
+
+@role_required(User.Role.COMPANY)
+def company_interns(request):
+    company = get_object_or_404(CompanyProfile, user=request.user)
+    applications = Application.objects.active_placements().filter(company=company).select_related(
+        "intern__user", "assigned_worksite", "posting",
+    ).order_by("intern__user__last_name", "intern__user__first_name", "-submitted_at")
+    intern_ids = applications.values_list("intern_id", flat=True).distinct()
+    completed_hours = _approved_hours_by_intern(intern_ids)
+    for application in applications:
+        application.approved_ojt_hours = completed_hours.get(application.intern_id, 0)
+    return render(request, "portal/company/interns.html", {
+        "applications": applications,
+        "rendered_hours_cap": OJT_RENDERED_HOURS_CAP,
+    })
 
 
 def _mark_resume_preview_support(applications):
@@ -3330,7 +3685,7 @@ def company_application_resume(request, application_id, mode):
     application = get_object_or_404(
         Application.objects.select_related("posting"),
         pk=application_id,
-        posting__company=company,
+        company=company,
     )
     if not application.resume:
         return HttpResponseBadRequest("This application has no resume.")
@@ -3608,8 +3963,8 @@ def applicant_screening(request):
     company = get_object_or_404(CompanyProfile, user=request.user)
     pending_statuses = (Application.Status.SUBMITTED, Application.Status.REVIEWING)
     pending = _mark_resume_preview_support(
-        Application.objects.filter(posting__company=company, status__in=pending_statuses)
-        .select_related("intern__user", "posting")
+        Application.objects.filter(company=company, status__in=pending_statuses)
+        .select_related("intern__user", "company", "posting")
         .order_by("submitted_at")
         [:100]
     )
@@ -3623,37 +3978,52 @@ def applicant_screening(request):
 @require_POST
 def application_decide(request, application_id, decision):
     company = get_object_or_404(CompanyProfile, user=request.user)
-    application = get_object_or_404(
-        Application.objects.select_related("intern__user", "posting"),
-        pk=application_id,
-        posting__company=company,
-    )
-    decisions = {
-        "accept": Application.Status.ACCEPTED,
-        "reject": Application.Status.REJECTED,
-    }
-    if decision not in decisions:
+    if decision not in {"accept", "reject"}:
         return HttpResponseBadRequest("Invalid application decision.")
+    form = CompanyApplicationDecisionForm(request.POST if decision == "reject" else None)
+    if decision == "reject" and not form.is_valid():
+        messages.error(request, "Provide a brief rejection reason for the Intern.")
+        return redirect("portal:applicant_screening")
+    application = get_object_or_404(Application, pk=application_id, company=company)
     with transaction.atomic():
+        InternProfile.objects.select_for_update().get(pk=application.intern_id)
         locked_app = get_object_or_404(
-            Application.objects.select_for_update().select_related("intern__user", "posting"),
-            pk=application_id,
-            posting__company=company,
+            Application.objects.select_for_update().select_related("intern__user", "company", "posting"),
+            pk=application.pk,
+            company=company,
         )
         if locked_app.status not in (Application.Status.SUBMITTED, Application.Status.REVIEWING):
             messages.warning(request, "This application has already been reviewed.")
             return redirect("portal:applicant_screening")
-        if decision == "accept" and Application.objects.filter(
-            intern=locked_app.intern,
-            status=Application.Status.ACCEPTED,
-        ).exclude(pk=locked_app.pk).exists():
-            messages.error(request, "This intern already has an accepted internship placement.")
+        if not company.verified or not company.user.is_active:
+            messages.error(request, "Your Company must be verified and active before it can decide on applications.")
             return redirect("portal:applicant_screening")
-
-        locked_app.status = decisions[decision]
-        locked_app.save(update_fields=("status", "updated_at"))
+        if decision == "accept":
+            if Application.objects.filter(
+                intern=locked_app.intern,
+                status=Application.Status.ACCEPTED,
+            ).exclude(pk=locked_app.pk).exists():
+                messages.error(request, "This Intern already has an accepted placement awaiting Admin review or activation.")
+                return redirect("portal:applicant_screening")
+            locked_app.status = Application.Status.ACCEPTED
+            locked_app.admin_review_required = True
+            locked_app.placement_verified_at = None
+            locked_app.placement_verified_by = None
+            locked_app.admin_review_reason = ""
+            locked_app.rejection_reason = ""
+            locked_app.save(update_fields=(
+                "status", "admin_review_required", "placement_verified_at", "placement_verified_by",
+                "admin_review_reason", "rejection_reason", "updated_at",
+            ))
+        else:
+            locked_app.status = Application.Status.REJECTED
+            locked_app.rejection_reason = form.cleaned_data["rejection_reason"]
+            locked_app.save(update_fields=("status", "rejection_reason", "updated_at"))
         audit(request.user, f"application.{locked_app.status}", locked_app)
-    messages.success(request, f"Application {locked_app.get_status_display().lower()}.")
+    if decision == "accept":
+        messages.success(request, "Application accepted and sent to Admin for placement approval.")
+    else:
+        messages.success(request, "Application rejected. The Intern can see your reason in their application status.")
     return redirect("portal:applicant_screening")
 
 
@@ -3765,7 +4135,7 @@ def dtr_queue(request):
     logs = AttendanceLog.objects.select_related("intern__user").prefetch_related(
         "face_captures",
         "face_captures__reviewed_by",
-        "intern__applications__posting__company",
+        "intern__applications__company",
         "intern__attendance_worksites",
     ).order_by("-work_date", "-pk")
     search = request.GET.get("q", "").strip()
@@ -3816,7 +4186,7 @@ def dtr_queue(request):
                 None,
             )
             if accepted_application and accepted_application.posting_id:
-                company = accepted_application.posting.company
+                company = accepted_application.company
                 log.company_label = company.company_name or company.organization
             else:
                 log.company_label = "No accepted company"

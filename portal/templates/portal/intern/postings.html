@@ -44,8 +44,8 @@
       <tbody>
         {% for application in my_applications %}
         <tr>
-          <td data-label="Company">{{ application.posting.company.company_name|default:application.posting.company.organization }}</td>
-          <td data-label="Opportunity">{{ application.posting.title }}</td>
+          <td data-label="Company">{{ application.company.company_name|default:application.company.organization }}</td>
+          <td data-label="Opportunity">{% if application.posting_id %}{{ application.posting.title }}{% else %}Direct Company application{% endif %}</td>
           <td data-label="Submitted">{{ application.submitted_at|date:"M j, Y" }}</td>
           <td data-label="Status"><span class="status {% if application.status == 'accepted' %}status-good{% elif application.status == 'rejected' %}status-risk{% else %}status-neutral{% endif %}">{{ application.get_status_display }}</span></td>
         </tr>

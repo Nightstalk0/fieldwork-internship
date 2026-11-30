@@ -825,7 +825,7 @@ class AccountFlowTests(TestCase):
         self.assertEqual(intern_resp.status_code, 200)
         self.assertContains(intern_resp, 'class="menu-toggle"')
         self.assertContains(intern_resp, 'class="drawer-close"')
-        self.assertContains(intern_resp, 'class="mobile-bottom-nav"')
+        self.assertNotContains(intern_resp, 'class="mobile-bottom-nav"')
         self.assertContains(intern_resp, "Sign out")
         self.assertNotContains(intern_resp, "Approval Center")
         self.assertNotContains(intern_resp, "User Directory")
