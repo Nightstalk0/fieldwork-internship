@@ -300,6 +300,23 @@ class FaceRecognitionTests(SimpleTestCase):
     @patch("ml_engine.face_recognition._load_models")
     @patch("ml_engine.face_recognition.decrypt_embedding", return_value=b"\x00" * (128 * 4))
     @patch("ml_engine.face_recognition.create_face_embedding", return_value=b"\x00" * (128 * 4))
+    def test_near_match_is_review_only_below_unchanged_automatic_threshold(
+        self,
+        _create_embedding_mock,
+        _decrypt_mock,
+        load_models_mock,
+    ):
+        for score, expected in ((0.63, "near_match"), (0.59, "not_matched"), (0.65, "matched")):
+            with self.subTest(score=score):
+                recognizer = SimpleNamespace(match=lambda _current, _reference, _mode: score)
+                load_models_mock.return_value = (None, recognizer)
+                result = compare_face_embedding(Image.new("RGB", (10, 10)), b"encrypted")
+                self.assertEqual(result["status"], expected)
+                self.assertEqual(result["similarity"], score)
+
+    @patch("ml_engine.face_recognition._load_models")
+    @patch("ml_engine.face_recognition.decrypt_embedding", return_value=b"\x00" * (128 * 4))
+    @patch("ml_engine.face_recognition.create_face_embedding", return_value=b"\x00" * (128 * 4))
     def test_match_at_threshold_is_accepted(self, _create_embedding_mock, _decrypt_mock, load_models_mock):
         recognizer = SimpleNamespace(match=lambda _current, _reference, _mode: 0.65)
         load_models_mock.return_value = (None, recognizer)

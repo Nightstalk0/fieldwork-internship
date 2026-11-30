@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { getCurrentPosition, validatePosition } = require("./device-geolocation.js");
+const { getCurrentPosition, isFreshReading, isValidWorksiteSubmission, validatePosition } = require("./device-geolocation.js");
 
 const now = 1_800_000_000_000;
 const position = (latitude = 14.6, longitude = 121.0, accuracy = 12, timestamp = now) => ({
@@ -46,6 +46,12 @@ test("rejects invalid, stale, and future-dated device readings", () => {
   }
 });
 
+test("accepts fresh GPS data and rejects stale or future timestamps at submit time", () => {
+  assert.equal(isFreshReading(now, now), true);
+  assert.equal(isFreshReading(now - 30001, now), false);
+  assert.equal(isFreshReading(now + 30001, now), false);
+});
+
 test("reports permission denial, unavailable GPS, and timeout separately", async () => {
   for (const [code, expected] of [[1, "denied"], [2, "unavailable"], [3, "timeout"]]) {
     await assert.rejects(
@@ -60,4 +66,37 @@ test("reports unsupported browser geolocation without using a fallback", async (
     getCurrentPosition({ geolocation: null }),
     (error) => error.name === "GeolocationFailure" && error.code === "unsupported",
   );
+});
+
+test("valid GPS coordinates and readable address enable worksite submission without map confirmation", () => {
+  assert.equal(isValidWorksiteSubmission({
+    name: "Training office",
+    address: "12 Sample Road, Manila",
+    latitude: "14.600000",
+    longitude: "121.000000",
+    accuracy: "24",
+    maximumAccuracy: 50,
+  }), true);
+});
+
+test("rejects missing, invalid, and low-quality worksite coordinates", () => {
+  const valid = {
+    name: "Training office",
+    address: "12 Sample Road, Manila",
+    latitude: "14.600000",
+    longitude: "121.000000",
+    accuracy: "24",
+    maximumAccuracy: 50,
+  };
+  for (const changed of [
+    { latitude: "" },
+    { latitude: "NaN" },
+    { latitude: "91" },
+    { longitude: "181" },
+    { address: " " },
+    { accuracy: "0" },
+    { accuracy: "90" },
+  ]) {
+    assert.equal(isValidWorksiteSubmission({ ...valid, ...changed }), false);
+  }
 });

@@ -21,6 +21,9 @@ SFACE_MODEL_PATH = MODEL_DIR / "face_recognition_sface_2021dec.onnx"
 YUNET_MODEL_PATH = MODEL_DIR / "face_detection_yunet_2023mar.onnx"
 SFACE_MODEL_VERSION = "opencv-sface-2021dec-v1"
 COSINE_MATCH_THRESHOLD = settings.FACE_COSINE_MATCH_THRESHOLD
+# Scores below the automatic threshold are never treated as a match. A small
+# band is surfaced for human review only.
+COSINE_NEAR_MATCH_MARGIN = 0.05
 YUNET_SCORE_THRESHOLD = 0.65
 MIN_FACE_SIZE_PIXELS = 48
 MIN_FACE_SIZE_RATIO = 0.10
@@ -389,7 +392,12 @@ def compare_face_embedding(image: Image.Image, enrolled_embedding: bytes) -> Fac
 
     if not np.isfinite(similarity):
         raise FaceModelError("The face-recognition model returned an invalid score.")
+    status = "matched" if similarity >= COSINE_MATCH_THRESHOLD else (
+        "near_match"
+        if similarity >= max(0.0, COSINE_MATCH_THRESHOLD - COSINE_NEAR_MATCH_MARGIN)
+        else "not_matched"
+    )
     return {
-        "status": "matched" if similarity >= COSINE_MATCH_THRESHOLD else "not_matched",
+        "status": status,
         "similarity": round(similarity, 4),
     }

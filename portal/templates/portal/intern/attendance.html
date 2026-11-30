@@ -183,25 +183,6 @@
   let detectionCallbackCount = 0;
   let captureAttemptCount = 0;
   let lastFaceMessage = "";
-  let retakeTimeoutId = null;
-
-  const clearScheduledRetake = () => {
-    if (retakeTimeoutId !== null) {
-      window.clearTimeout(retakeTimeoutId);
-      retakeTimeoutId = null;
-    }
-  };
-
-  const scheduleAutoRetake = (delayMs) => {
-    clearScheduledRetake();
-    retakeTimeoutId = window.setTimeout(() => {
-      retakeTimeoutId = null;
-      if (currentForm && !attendanceSubmitting) {
-        document.getElementById("retake-face").click();
-      }
-    }, delayMs);
-  };
-
   const setProgress = (key, text, state = "waiting") => {
     if (diagnosticsEnabled) console.debug("[attendance-face]", key, text, state);
   };
@@ -881,7 +862,18 @@
           similarity: null,
         });
         captureStatus.textContent = message;
-        scheduleAutoRetake(1800);
+        captureActions.hidden = false;
+        return;
+      }
+      if (result.face_status === "near_match" && typeof result.verification_token === "string" && result.verification_token) {
+        pendingFaceImage = faceImage;
+        pendingFaceVerificationToken = result.verification_token;
+        showCheckResult(result);
+        setProgress("matching", "Near match — Admin review required", "active");
+        setProgress("final", "Pending Admin review", "active");
+        setVerificationState("NEAR_MATCH", "This attempt is not verified. Submitting the capture for Admin review.", "active");
+        captureStatus.textContent = "Near match. This attempt is not approved; submitting it for Admin review.";
+        void submitAttendance(pendingFaceImage, pendingFaceVerificationToken);
         return;
       }
       if (result.quality !== "good" || typeof result.verification_token !== "string" || !result.verification_token) {
@@ -895,7 +887,7 @@
           message,
           similarity: null,
         });
-        scheduleAutoRetake(1800);
+        captureActions.hidden = false;
         return;
       }
       pendingFaceImage = faceImage;
@@ -916,7 +908,7 @@
       } else if (result.quality !== "good") {
         setProgress("final", "Verification failed", "fail");
         setVerificationState("NOT_MATCHED", result.message || "Face verification did not match.", "fail");
-        scheduleAutoRetake(1800);
+        captureActions.hidden = false;
       }
     } catch (error) {
       setProgress("backend", "Failed or timed out", "fail");
@@ -932,7 +924,7 @@
           : "The system could not check this frame right now. Retake it before recording attendance.",
         similarity: null,
       });
-      scheduleAutoRetake(2500);
+      captureActions.hidden = false;
     }
   };
 
@@ -979,9 +971,12 @@
 
       stopCamera();
       localStorage.removeItem(noteKey);
-      checkLabel.textContent = result.attendance_status === "approved"
-        ? "Face verified successfully!"
-        : "Face verified; attendance submitted for review";
+      const faceNearMatch = result.face_status === "near_match";
+      checkLabel.textContent = faceNearMatch
+        ? "Near match; attendance submitted for Admin review"
+        : result.attendance_status === "approved"
+          ? "Face verified successfully!"
+          : "Face verified; attendance submitted for review";
       checkMessage.textContent = result.message;
       locationCheckResult.textContent = "";
       checkResult.className = result.attendance_status === "approved"
@@ -990,7 +985,11 @@
       checkResult.hidden = false;
       captureActions.hidden = true;
       setProgress("final", result.attendance_status === "approved" ? "Attendance approved" : "Attendance submitted for review", "pass");
-      setVerificationState("VERIFIED", "Backend face match passed and attendance response was received.", "pass");
+      setVerificationState(
+        faceNearMatch ? "NEAR_MATCH_PENDING_REVIEW" : "VERIFIED",
+        faceNearMatch ? "Face verification did not pass automatically; Admin review is pending." : "Backend face match passed and attendance response was received.",
+        faceNearMatch ? "active" : "pass",
+      );
       cameraStatus.textContent = result.message;
       window.setTimeout(() => window.location.reload(), 3500);
     } catch (error) {
@@ -1185,12 +1184,11 @@
           : "The camera frame could not be captured. Keep the preview open and try again.",
         similarity: null,
       });
-      scheduleAutoRetake(1800);
+      captureActions.hidden = false;
     }
   };
 
   document.getElementById("retake-face").addEventListener("click", async () => {
-    clearScheduledRetake();
     if (!currentForm || attendanceSubmitting) return;
     checkResult.hidden = true;
     pendingFaceImage = "";
@@ -1274,7 +1272,6 @@
   });
 
   document.getElementById("cancel-face-capture").addEventListener("click", () => {
-    clearScheduledRetake();
     stopCamera();
     currentForm = null;
     pendingFaceImage = "";

@@ -40,6 +40,7 @@ from .utils import attendance_pdf, audit, certificate_pdf, haversine_distance_km
 from ml_engine.face_capture import FaceCaptureError, decode_camera_image, encode_camera_image
 from ml_engine.face_recognition import (
     COSINE_MATCH_THRESHOLD,
+    COSINE_NEAR_MATCH_MARGIN,
     FaceImageError,
     FaceModelError,
     compare_face_embedding,
@@ -2053,13 +2054,21 @@ def _attendance_face_check(request, intern, *, retain_image=True):
     return result["status"], result["similarity"], encrypted_image
 
 
-def _attendance_face_verification_token(intern, action, image_data, similarity):
+def _attendance_face_verification_token(
+    intern,
+    action,
+    image_data,
+    similarity,
+    *,
+    face_status=AttendanceLog.FaceCheckStatus.MATCHED,
+):
     return dumps(
         {
             "intern_id": intern.pk,
             "action": action,
             "image_sha256": hashlib.sha256(image_data.encode("utf-8")).hexdigest(),
             "similarity": float(similarity),
+            "face_status": face_status,
         },
         salt="portal.attendance-face-verification.v1",
     )
@@ -2086,9 +2095,18 @@ def _validated_attendance_face_token(token, intern, action, image_data):
         similarity = float(payload["similarity"])
     except (KeyError, TypeError, ValueError):
         return None
-    if not np.isfinite(similarity) or similarity < COSINE_MATCH_THRESHOLD:
+    face_status = payload.get("face_status", AttendanceLog.FaceCheckStatus.MATCHED)
+    is_automatic_match = (
+        face_status == AttendanceLog.FaceCheckStatus.MATCHED
+        and similarity >= COSINE_MATCH_THRESHOLD
+    )
+    is_review_match = (
+        face_status == AttendanceLog.FaceCheckStatus.NEAR_MATCH
+        and max(0.0, COSINE_MATCH_THRESHOLD - COSINE_NEAR_MATCH_MARGIN) <= similarity < COSINE_MATCH_THRESHOLD
+    )
+    if not np.isfinite(similarity) or not (is_automatic_match or is_review_match):
         return None
-    return similarity
+    return face_status, similarity
 
 
 def _face_check_feedback(face_status):
@@ -2103,6 +2121,12 @@ def _face_check_feedback(face_status):
             "quality": "poor",
             "label": "Face verification failed",
             "message": "Face verification failed. The captured face does not match your registered profile.",
+        }
+    if face_status == AttendanceLog.FaceCheckStatus.NEAR_MATCH:
+        return {
+            "quality": "needs_review",
+            "label": "Near Match — Admin review required",
+            "message": "Your face was close to the enrolled reference but did not meet the automatic verification threshold. This attempt will remain pending until reviewed; it is not approved attendance.",
         }
     messages_by_status = {
         AttendanceLog.FaceCheckStatus.NOT_CAPTURED: "No camera frame was captured.",
@@ -2173,7 +2197,8 @@ def attendance_face_preview(request):
         return JsonResponse({"error": "This attendance event is already recorded or awaiting review."}, status=409)
 
     face_status, face_score, _ = _attendance_face_check(request, intern, retain_image=False)
-    if face_status != AttendanceLog.FaceCheckStatus.MATCHED:
+    is_near_match = face_status == AttendanceLog.FaceCheckStatus.NEAR_MATCH
+    if face_status != AttendanceLog.FaceCheckStatus.MATCHED and not is_near_match:
         status_code = (
             503
             if face_status == AttendanceLog.FaceCheckStatus.ERROR
@@ -2194,10 +2219,12 @@ def attendance_face_preview(request):
         action,
         request.POST.get("face_image", "").strip(),
         face_score,
+        face_status=face_status,
     )
     primary_worksite = worksites[0]
     return JsonResponse({
         **_face_check_feedback(face_status),
+        "face_status": face_status,
         **(
             {"similarity": face_score}
             if settings.FACE_CAPTURE_DIAGNOSTICS
@@ -2438,13 +2465,13 @@ def attendance(request):
         verification_token = request.POST.get("face_verification_token", "").strip()
         if verification_token:
             face_image_data = request.POST.get("face_image", "").strip()
-            face_score = _validated_attendance_face_token(
+            validated_face = _validated_attendance_face_token(
                 verification_token,
                 intern,
                 action,
                 face_image_data,
             )
-            if face_score is None:
+            if validated_face is None:
                 return attendance_response(
                     "Face verification expired or changed. Please verify your face again.",
                     code="face_verification_expired",
@@ -2460,10 +2487,13 @@ def attendance(request):
                     code="face_capture_unavailable",
                     status_code=422,
                 )
-            face_status = AttendanceLog.FaceCheckStatus.MATCHED
+            face_status, face_score = validated_face
         else:
             face_status, face_score, encrypted_image = _attendance_face_check(request, intern)
-        if face_status != AttendanceLog.FaceCheckStatus.MATCHED:
+        if face_status not in {
+            AttendanceLog.FaceCheckStatus.MATCHED,
+            AttendanceLog.FaceCheckStatus.NEAR_MATCH,
+        }:
             face_response_code = (
                 503
                 if face_status == AttendanceLog.FaceCheckStatus.ERROR
@@ -2562,7 +2592,10 @@ def attendance(request):
                 setattr(log, fields["reason"], location_reason)
                 setattr(log, fields["approval"], automatically_approved)
                 log.notes = request.POST.get("notes", "").strip()[:255] or log.notes
-                if face_status == AttendanceLog.FaceCheckStatus.MATCHED:
+                if face_status in {
+                    AttendanceLog.FaceCheckStatus.MATCHED,
+                    AttendanceLog.FaceCheckStatus.NEAR_MATCH,
+                }:
                     setattr(log, fields["timestamp"], captured_at)
                 update_fields = [
                     fields["face_status"],
@@ -2576,7 +2609,10 @@ def attendance(request):
                     fields["reason"],
                     fields["approval"],
                 ]
-                if face_status == AttendanceLog.FaceCheckStatus.MATCHED:
+                if face_status in {
+                    AttendanceLog.FaceCheckStatus.MATCHED,
+                    AttendanceLog.FaceCheckStatus.NEAR_MATCH,
+                }:
                     update_fields.append(fields["timestamp"])
                 log.save(update_fields=update_fields)
                 if automatically_approved:
@@ -2591,7 +2627,7 @@ def attendance(request):
                             request,
                             f"Face verified and {event.replace('_', ' ')} approved within the assigned worksite.",
                         )
-                elif requires_location_reason:
+                elif location_status != AttendanceFaceCapture.LocationStatus.INSIDE:
                     audit(
                         request.user,
                         "attendance.location_review_requested",
@@ -2604,6 +2640,19 @@ def attendance(request):
                         messages.warning(
                             request,
                             f"{event.replace('_', ' ').title()} was submitted with a location exception and is awaiting supervisor review.",
+                        )
+                elif face_status == AttendanceLog.FaceCheckStatus.NEAR_MATCH:
+                    audit(
+                        request.user,
+                        "attendance.face_near_match_review_requested",
+                        log,
+                        event=event,
+                        capture_id=capture.pk,
+                    )
+                    if not is_ajax:
+                        messages.warning(
+                            request,
+                            f"{event.replace('_', ' ').title()} was recorded as a face near-match and is awaiting Admin review.",
                         )
         except IntegrityError:
             if is_ajax:
@@ -2619,6 +2668,9 @@ def attendance(request):
                 message = f"Face verified and {event.replace('_', ' ')} approved within the assigned worksite."
             else:
                 message = (
+                    f"{event.replace('_', ' ').title()} was submitted as a face near-match and is awaiting Admin review."
+                    if face_status == AttendanceLog.FaceCheckStatus.NEAR_MATCH
+                    else
                     f"{event.replace('_', ' ').title()} was submitted with a location exception "
                     "and is awaiting supervisor review."
                 )
@@ -2627,6 +2679,7 @@ def attendance(request):
                 status_code=200,
                 success=True,
                 attendance_status=attendance_status,
+                face_status=face_status,
             )
         return redirect("portal:attendance")
 
@@ -3834,7 +3887,9 @@ def _reviewable_face_captures(request):
     )
     if request.user.role == User.Role.COMPANY and not request.user.is_admin:
         company = get_object_or_404(CompanyProfile, user=request.user)
-        captures = captures.filter(attendance_log__in=company_attendance_logs(company))
+        captures = captures.filter(
+            attendance_log__in=company_attendance_logs(company),
+        ).exclude(face_status=AttendanceLog.FaceCheckStatus.NEAR_MATCH)
     return captures
 
 

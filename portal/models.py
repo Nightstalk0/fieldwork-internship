@@ -647,6 +647,7 @@ class AttendanceLog(models.Model):
         NOT_ENROLLED = "not_enrolled", "No face enrollment"
         CONSENT_REQUIRED = "consent_required", "Updated consent required"
         MATCHED = "matched", "Match candidate"
+        NEAR_MATCH = "near_match", "Near match; Admin review required"
         NOT_MATCHED = "not_matched", "No match candidate"
         UNAVAILABLE = "unavailable", "Could not check"
         ERROR = "error", "Check error"

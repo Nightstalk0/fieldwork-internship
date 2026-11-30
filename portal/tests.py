@@ -409,7 +409,6 @@ class PortalWorkflowTests(TestCase):
             "latitude": "14.700000",
             "longitude": "121.100000",
             "reported_accuracy_meters": "18",
-            "confirm_location": "on",
         })
 
         self.assertRedirects(response, reverse("portal:intern_worksite_registration"))
@@ -2362,6 +2361,62 @@ class PortalWorkflowTests(TestCase):
         self.assertEqual(response.json()["code"], "face_verification_expired")
         self.assertFalse(AttendanceLog.objects.filter(intern=self.intern).exists())
 
+    @override_settings(FACE_EMBEDDING_ENCRYPTION_KEY=Fernet.generate_key().decode("ascii"))
+    def test_near_match_is_persisted_for_review_without_approving_attendance(self):
+        self._complete_intern_profile()
+        self._enroll_attendance_location()
+        self.client.force_login(self.intern_user)
+        image_data = self._camera_data_url()
+        with patch(
+            "portal.views._attendance_face_check",
+            return_value=(AttendanceLog.FaceCheckStatus.NEAR_MATCH, 0.63, None),
+        ):
+            preview = self.client.post(
+                reverse("portal:attendance_face_preview"),
+                self._attendance_payload("clock_in", face_image=image_data),
+            )
+            self.assertEqual(preview.status_code, 200, preview.content)
+            self.assertEqual(preview.json()["face_status"], AttendanceLog.FaceCheckStatus.NEAR_MATCH)
+            self.assertEqual(preview.json()["quality"], "needs_review")
+            self.assertNotIn("Face verified", preview.json()["message"])
+            response = self.client.post(
+                reverse("portal:attendance"),
+                self._attendance_payload(
+                    "clock_in",
+                    face_image=image_data,
+                    face_verification_token=preview.json()["verification_token"],
+                ),
+                HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+            )
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["attendance_status"], "pending_review")
+        self.assertEqual(response.json()["face_status"], AttendanceLog.FaceCheckStatus.NEAR_MATCH)
+        log = AttendanceLog.objects.get(intern=self.intern)
+        self.assertIsNotNone(log.clock_in)
+        self.assertFalse(log.time_in_approved)
+        self.assertFalse(AttendanceLog.objects.approved().filter(pk=log.pk).exists())
+        capture = log.face_captures.get(event=AttendanceFaceCapture.Event.TIME_IN)
+        self.assertEqual(capture.face_status, AttendanceLog.FaceCheckStatus.NEAR_MATCH)
+        self.assertEqual(capture.review_status, AttendanceFaceCapture.ReviewStatus.PENDING)
+        self.assertIsNotNone(capture.encrypted_image)
+
+        capture_review_url = reverse("portal:review_attendance_face_capture", args=(capture.pk,))
+        self.client.force_login(self.company_user)
+        company_attempt = self.client.post(capture_review_url, {"action": "approve"})
+        self.assertEqual(company_attempt.status_code, 404)
+        capture.refresh_from_db()
+        self.assertEqual(capture.review_status, AttendanceFaceCapture.ReviewStatus.PENDING)
+
+        admin = User.objects.create_user(username="near-match-review-admin", role=User.Role.COORDINATOR)
+        self.client.force_login(admin)
+        admin_review = self.client.post(capture_review_url, {"action": "approve"})
+        self.assertEqual(admin_review.status_code, 302)
+        capture.refresh_from_db()
+        log.refresh_from_db()
+        self.assertEqual(capture.review_status, AttendanceFaceCapture.ReviewStatus.APPROVED)
+        self.assertTrue(log.time_in_approved)
+
     def test_attendance_face_preview_rejects_missing_face_enrollment(self):
         self._enroll_attendance_location()
         self.client.force_login(self.intern_user)
@@ -2546,6 +2601,17 @@ class PortalWorkflowTests(TestCase):
         coordinator = User.objects.create_user(username="enrollment-validation-admin", role=User.Role.COORDINATOR)
         self.client.force_login(coordinator)
         url = reverse("portal:coordinator_face_enrollment")
+        enrollment_page = self.client.get(url)
+        self.assertEqual(enrollment_page.status_code, 200)
+        self.assertContains(enrollment_page, "camera-preview")
+        self.assertContains(enrollment_page, "face-image-upload")
+        self.assertContains(enrollment_page, "face-image-preview")
+
+        self.client.force_login(self.intern_user)
+        self.assertEqual(self.client.get(url).status_code, 403)
+        self.client.force_login(self.company_user)
+        self.assertEqual(self.client.get(url).status_code, 403)
+        self.client.force_login(coordinator)
 
         missing_intern = self.client.post(url, {
             "action": "enroll",
@@ -3979,13 +4045,81 @@ class PortalWorkflowTests(TestCase):
             "latitude": "14.600000",
             "longitude": "121.000000",
             "reported_accuracy_meters": "20",
-            "confirm_location": "on",
         })
         self.assertRedirects(response, reverse("portal:intern_worksite_registration"))
         worksite = WorksiteLocation.objects.get(intern=self.intern, application=application)
         self.assertEqual(worksite.approval_status, WorksiteLocation.ApprovalStatus.PENDING)
         self.assertFalse(worksite.is_active)
         self.assertFalse(_worksites_for_attendance(self.intern).exists())
+        self.assertContains(page, "device-geolocation.js")
+        self.assertNotContains(page, 'id="id_confirm_location"')
+
+    def test_intern_worksite_submission_rejects_missing_or_invalid_coordinates(self):
+        self.client.force_login(self.intern_user)
+        url = reverse("portal:intern_worksite_registration")
+        for coordinates in (
+            {"latitude": "", "longitude": "121.100000"},
+            {"latitude": "91", "longitude": "121.100000"},
+            {"latitude": "14.700000", "longitude": "181"},
+        ):
+            with self.subTest(coordinates=coordinates):
+                response = self.client.post(url, {
+                    "name": "Invalid location",
+                    "address": "12 Sample Road, Manila",
+                    **coordinates,
+                })
+                self.assertEqual(response.status_code, 200)
+                self.assertFalse(WorksiteLocation.objects.filter(intern=self.intern).exists())
+
+    def test_multiple_interns_share_one_company_worksite_and_attend_at_its_coordinates(self):
+        now = timezone.now()
+        site = WorksiteLocation.objects.create(
+            company=self.company,
+            name="Shared Company Office",
+            address="100 Shared Road",
+            latitude="14.600000",
+            longitude="121.000000",
+            approval_status=WorksiteLocation.ApprovalStatus.APPROVED,
+            is_active=True,
+            created_by=self.company_user,
+        )
+        application_a = Application.objects.create(
+            intern=self.intern,
+            company=self.company,
+            posting=self.posting,
+            status=Application.Status.ACCEPTED,
+            placement_verified_at=now,
+        )
+        intern_b_user = User.objects.create_user(username="shared-site-intern-b")
+        intern_b = InternProfile.objects.get(user=intern_b_user)
+        application_b = Application.objects.create(
+            intern=intern_b,
+            company=self.company,
+            posting=self.posting,
+            status=Application.Status.ACCEPTED,
+            placement_verified_at=now,
+        )
+
+        self.assertEqual(_assign_company_worksite_to_application(application_a), site)
+        self.assertEqual(_assign_company_worksite_to_application(application_b), site)
+        self.assertEqual(_worksites_for_attendance(self.intern).get(), site)
+        self.assertEqual(_worksites_for_attendance(intern_b).get(), site)
+        self.assertEqual(site.assigned_applications.count(), 2)
+        self.assertNotEqual(application_a.intern_id, application_b.intern_id)
+
+        with patch(
+            "portal.views._attendance_face_check",
+            return_value=(AttendanceLog.FaceCheckStatus.MATCHED, 0.85, None),
+        ):
+            for intern_user in (self.intern_user, intern_b_user):
+                self.client.force_login(intern_user)
+                preview = self.client.post(
+                    reverse("portal:attendance_face_preview"),
+                    self._attendance_payload("clock_in", face_image=self._camera_data_url()),
+                )
+                self.assertEqual(preview.status_code, 200, preview.content)
+                self.assertEqual(preview.json()["worksite_name"], site.name)
+                self.assertEqual(preview.json()["distance_meters"], 0)
 
     def test_company_cannot_read_other_company_application_records(self):
         self.intern_user.first_name = "Private"
@@ -4621,6 +4755,8 @@ class PortalWorkflowTests(TestCase):
         self.assertContains(attendance_page, "device-geolocation.js")
         self.assertContains(attendance_page, "FieldworkDeviceGeolocation.getCurrentPosition()")
         self.assertContains(attendance_page, "gps-coordinates-display")
+        self.assertContains(attendance_page, "Near match; attendance submitted for Admin review")
+        self.assertNotContains(attendance_page, "scheduleAutoRetake")
         self.assertContains(attendance_page, "6371008.8")
         self.assertContains(attendance_page, "retry-gps-check")
 

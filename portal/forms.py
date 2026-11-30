@@ -178,11 +178,6 @@ class InternWorksiteRequestForm(forms.ModelForm):
         required=False,
         label="Accepted internship assignment",
     )
-    confirm_location = forms.BooleanField(
-        required=True,
-        label="I confirm the address and map pin show the correct OJT worksite.",
-    )
-
     class Meta:
         model = WorksiteLocation
         fields = (

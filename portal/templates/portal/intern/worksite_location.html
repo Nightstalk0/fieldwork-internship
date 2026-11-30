@@ -1,4 +1,4 @@
-{% extends "base.html" %}{% block title %}Worksite Location | Fieldwork{% endblock %}
+{% extends "base.html" %}{% load static %}{% block title %}Worksite Location | Fieldwork{% endblock %}
 {% block head %}<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">{% endblock %}
 {% block content %}
 <div class="page-heading"><div><p class="eyebrow">INTERN WORKSPACE</p><h1>Worksite Location</h1><p class="muted">Submit your OJT worksite for Admin review. The approved location is used for attendance.</p></div></div>
@@ -84,7 +84,6 @@
         <button class="button button-secondary" type="button" id="capture-intern-worksite-location">Get current location</button>
         <span class="muted" id="intern-worksite-location-confirmation" aria-live="polite">Select a map pin or use current location. GPS accuracy must be {{ gps_max_accuracy_meters }} m or better.</span>
       </div>
-      <p>{{ worksite_form.confirm_location.label_tag }} {{ worksite_form.confirm_location }} {{ worksite_form.confirm_location.errors }}</p>
       <button class="button button-primary" type="submit" id="submit-intern-worksite-request" disabled>Submit for Admin approval</button>
     </form>
   </details>
@@ -94,6 +93,7 @@
 </section>
 {% endblock %}
 {% block scripts %}
+<script src="{% static 'js/device-geolocation.js' %}"></script>
 <script>
   window.ensureFieldworkLeaflet = () => {
     if (window.L) return Promise.resolve();
@@ -122,7 +122,6 @@
     const latitudeField = document.getElementById("id_latitude");
     const longitudeField = document.getElementById("id_longitude");
     const accuracyField = document.getElementById("id_reported_accuracy_meters");
-    const confirmationCheckbox = document.getElementById("id_confirm_location");
     const maximumAccuracyMeters = {{ gps_max_accuracy_meters }};
     let internWorksiteMap = null;
     let internWorksiteMarker = null;
@@ -132,6 +131,8 @@
     let searchRequestId = 0;
     let reverseGeocodeController = null;
     let searchController = null;
+    let gpsReadingTimestamp = null;
+    let gpsExpiryTimer = null;
     const searchAddressButton = document.getElementById("search-intern-worksite-address");
     const cancelAddressSearch = () => {
       searchRequestId += 1;
@@ -169,17 +170,17 @@
       if (recenter) internWorksiteMap.setView(point);
     };
     const updateInternWorksiteForm = () => {
-      const accuracy = Number(accuracyField.value);
-      const accuracyIsAcceptable = !accuracyField.value
-        || Number.isFinite(accuracy) && accuracy > 0 && accuracy <= maximumAccuracyMeters;
-      submitWorksiteButton.disabled = !(
-        worksiteNameField.value.trim()
-        && addressField.value.trim()
-        && latitudeField.value
-        && longitudeField.value
-        && accuracyIsAcceptable
-        && confirmationCheckbox.checked
-      );
+      const validFields = window.FieldworkDeviceGeolocation.isValidWorksiteSubmission({
+        name: worksiteNameField.value,
+        address: addressField.value,
+        latitude: latitudeField.value,
+        longitude: longitudeField.value,
+        accuracy: accuracyField.value,
+        maximumAccuracy: maximumAccuracyMeters,
+      });
+      const freshGps = gpsReadingTimestamp === null
+        || window.FieldworkDeviceGeolocation.isFreshReading(gpsReadingTimestamp);
+      submitWorksiteButton.disabled = !validFields || !freshGps;
     };
     const showLocationMessage = (title, detail) => {
       const heading = document.createElement("strong");
@@ -246,53 +247,41 @@
 
     const saveInternWorksitePin = (latitude, longitude) => {
       cancelAddressSearch();
+      gpsReadingTimestamp = null;
+      window.clearTimeout(gpsExpiryTimer);
       setInternWorksiteCoordinates(latitude, longitude);
       updateInternWorksitePin(latitude, longitude, false);
       accuracyField.value = "";
-      confirmationCheckbox.checked = false;
       updateInternWorksiteForm();
       void reverseGeocodeWorksiteAddress(latitude, longitude);
     };
 
-    captureLocationButton.addEventListener("click", () => {
-      if (!navigator.geolocation) {
-        showLocationMessage("Location unavailable", "This browser does not support geolocation.");
-        return;
-      }
+    captureLocationButton.addEventListener("click", async () => {
       captureLocationButton.disabled = true;
       submitWorksiteButton.disabled = true;
       showLocationMessage("Getting your location…", "Keep this page open while your device determines its position.");
-      navigator.geolocation.getCurrentPosition(async (position) => {
-        const { latitude, longitude, accuracy: reportedAccuracy } = position.coords;
-        if (
-          !Number.isFinite(latitude) || !Number.isFinite(longitude) || !Number.isFinite(reportedAccuracy)
-          || latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180 || reportedAccuracy < 0
-        ) {
-          showLocationMessage("Invalid location", "Your device returned invalid coordinates. Try capturing your location again.");
-          captureLocationButton.disabled = false;
-          return;
-        }
-        const accuracy = Math.max(1, Math.ceil(reportedAccuracy));
+      try {
+        const reading = await window.FieldworkDeviceGeolocation.getCurrentPosition();
+        const { latitude, longitude, accuracy: reportedAccuracy } = reading;
+        const accuracy = Math.ceil(reportedAccuracy);
+        window.clearTimeout(gpsExpiryTimer);
+        gpsReadingTimestamp = reading.timestamp;
+        gpsExpiryTimer = window.setTimeout(() => {
+          updateInternWorksiteForm();
+          if (submitWorksiteButton.disabled) {
+            showLocationMessage("Location expired", "Capture your current location again before submitting this worksite.");
+          }
+        }, Math.max(0, reading.timestamp + 30001 - Date.now()));
         setInternWorksiteCoordinates(latitude, longitude);
         accuracyField.value = accuracy;
-        confirmationCheckbox.checked = false;
         updateInternWorksitePin(latitude, longitude);
         updateInternWorksiteForm();
         await reverseGeocodeWorksiteAddress(latitude, longitude, accuracy);
+      } catch (error) {
+        showLocationMessage("Could not capture location", error?.message || "Location access failed. Check your device settings and retry.");
+      } finally {
         captureLocationButton.disabled = false;
-      }, (error) => {
-        const messages = {
-          1: "Location permission was denied. Allow location access in your browser and try again.",
-          2: "Your device could not determine a location. Move to an area with a better GPS signal and try again.",
-          3: "The location request timed out. Try again.",
-        };
-        const heading = document.createElement("strong");
-        heading.textContent = "Could not capture location";
-        const detail = document.createElement("p");
-        detail.textContent = messages[error.code] || "An unexpected location error occurred.";
-        worksiteLocationStatus.replaceChildren(heading, detail);
-        captureLocationButton.disabled = false;
-      }, { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
+      }
     });
 
     worksiteNameField.addEventListener("input", updateInternWorksiteForm);
@@ -303,20 +292,20 @@
       latitudeField.value = "";
       longitudeField.value = "";
       accuracyField.value = "";
-      confirmationCheckbox.checked = false;
+      gpsReadingTimestamp = null;
+      window.clearTimeout(gpsExpiryTimer);
       updateInternWorksiteForm();
     });
-    confirmationCheckbox.addEventListener("change", updateInternWorksiteForm);
     internWorksiteForm.addEventListener("submit", (event) => {
-      const accuracy = Number(accuracyField.value);
-      if (
-        !worksiteNameField.value.trim()
-        || !addressField.value.trim()
-        || !latitudeField.value
-        || !longitudeField.value
-        || !confirmationCheckbox.checked
-        || accuracyField.value && (!Number.isFinite(accuracy) || accuracy <= 0 || accuracy > maximumAccuracyMeters)
-      ) {
+      if (!window.FieldworkDeviceGeolocation.isValidWorksiteSubmission({
+        name: worksiteNameField.value,
+        address: addressField.value,
+        latitude: latitudeField.value,
+        longitude: longitudeField.value,
+        accuracy: accuracyField.value,
+        maximumAccuracy: maximumAccuracyMeters,
+      }) || gpsReadingTimestamp !== null
+        && !window.FieldworkDeviceGeolocation.isFreshReading(gpsReadingTimestamp)) {
         event.preventDefault();
         worksiteLocationStatus.focus();
       }
@@ -398,7 +387,6 @@
               const selectedLongitude = result.lon;
               setInternWorksiteCoordinates(selectedLatitude, selectedLongitude);
               accuracyField.value = "";
-              confirmationCheckbox.checked = false;
               updateInternWorksitePin(selectedLatitude, selectedLongitude);
               updateInternWorksiteForm();
               addressResults.replaceChildren();

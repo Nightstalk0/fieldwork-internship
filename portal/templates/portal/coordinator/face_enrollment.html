@@ -22,6 +22,9 @@
     <span id="camera-status" class="muted" aria-live="polite">Use a secure browser connection and ensure the intern is present.</span>
   </div>
   <video id="camera-preview" aria-label="Intern camera preview" autoplay muted playsinline width="480" height="360" style="max-width: 100%; height: auto;" hidden></video>
+  <label for="face-image-upload">Or choose a face photo</label>
+  <input id="face-image-upload" type="file" accept="image/jpeg,image/png" capture="user">
+  <img id="face-image-preview" alt="Selected face photo preview" hidden style="max-width: min(100%, 28rem); height: auto; border-radius: 0.75rem;">
   <form method="post" id="enroll-form" class="stack-form">
     {% csrf_token %}
     <input type="hidden" name="action" value="enroll">
@@ -74,6 +77,8 @@
   const internChoice = document.getElementById("intern-choice");
   const consentCheckbox = form.querySelector('[name="consent_confirmed"]');
   const faceImageInput = document.getElementById("face-image");
+  const faceImageUpload = document.getElementById("face-image-upload");
+  const faceImagePreview = document.getElementById("face-image-preview");
   const enrollmentStatus = document.getElementById("enrollment-status");
   let cameraStream = null;
   let capturedForIntern = "";
@@ -88,9 +93,103 @@
 
   const clearCapturedImage = () => {
     faceImageInput.value = "";
+    faceImagePreview.removeAttribute("src");
+    faceImagePreview.hidden = true;
     capturedForIntern = "";
     validatedImage = "";
   };
+
+  const validateImageData = (imageData) => {
+    clearCapturedImage();
+    updateEnrollmentButtons();
+    if (!internChoice.value) {
+      enrollmentStatus.textContent = "Choose an intern before validating a face photo.";
+      internChoice.focus();
+      return;
+    }
+    const captureFor = internChoice.value;
+    faceImagePreview.src = imageData;
+    faceImagePreview.hidden = false;
+    const image = new Image();
+    image.onload = () => {
+      if (!image.width || !image.height) {
+        clearCapturedImage();
+        enrollmentStatus.textContent = "The selected image is invalid. Choose a JPEG or PNG face photo and try again.";
+        updateEnrollmentButtons();
+        return;
+      }
+      const scale = Math.min(1, 1280 / image.width);
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(image.width * scale));
+      canvas.height = Math.max(1, Math.round(image.height * scale));
+      const context = canvas.getContext("2d");
+      if (!context) {
+        clearCapturedImage();
+        enrollmentStatus.textContent = "The image could not be prepared. Choose another photo.";
+        updateEnrollmentButtons();
+        return;
+      }
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      const normalizedImage = canvas.toDataURL("image/jpeg", 0.82);
+      faceImageInput.value = normalizedImage;
+      faceImagePreview.src = normalizedImage;
+      if (!hasValidCapturedImage()) {
+        clearCapturedImage();
+        enrollmentStatus.textContent = "The image is too large to process. Choose another photo.";
+        updateEnrollmentButtons();
+        return;
+      }
+      enrollmentStatus.textContent = "Checking the image for one clear, alignable face…";
+      const body = new URLSearchParams({
+        face_image: normalizedImage,
+        csrfmiddlewaretoken: form.querySelector('[name="csrfmiddlewaretoken"]').value,
+      });
+      fetch("{% url 'portal:coordinator_face_enrollment_preview' %}", {
+        method: "POST",
+        body,
+        headers: { "X-Requested-With": "XMLHttpRequest" },
+        credentials: "same-origin",
+      }).then(async (response) => {
+        const result = await response.json();
+        if (!response.ok || !result.valid) throw new Error(result.message || "The image did not pass face validation.");
+        if (captureFor !== internChoice.value || faceImageInput.value !== normalizedImage) return;
+        capturedForIntern = captureFor;
+        validatedImage = normalizedImage;
+        enrollmentStatus.textContent = result.message;
+        updateEnrollmentButtons();
+      }).catch((error) => {
+        if (captureFor !== internChoice.value || faceImageInput.value !== normalizedImage) return;
+        clearCapturedImage();
+        enrollmentStatus.textContent = error.message || "The image could not be validated. Check your connection and try again.";
+        updateEnrollmentButtons();
+      });
+    };
+    image.onerror = () => {
+      clearCapturedImage();
+      enrollmentStatus.textContent = "The selected image could not be read. Choose another photo.";
+      updateEnrollmentButtons();
+    };
+    image.src = imageData;
+  };
+
+  faceImageUpload.addEventListener("change", () => {
+    const file = faceImageUpload.files?.[0];
+    if (!file) return;
+    if (!/^image\/(jpeg|png)$/.test(file.type) || file.size > 1_500_000) {
+      clearCapturedImage();
+      enrollmentStatus.textContent = "Choose a JPEG or PNG photo no larger than 1.5 MB.";
+      updateEnrollmentButtons();
+      faceImageUpload.value = "";
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => validateImageData(String(reader.result || ""));
+    reader.onerror = () => {
+      enrollmentStatus.textContent = "The selected photo could not be read. Choose another file.";
+      updateEnrollmentButtons();
+    };
+    reader.readAsDataURL(file);
+  });
 
   const updateEnrollmentButtons = () => {
     captureButton.disabled = !cameraStream || !internChoice.value;
@@ -150,48 +249,7 @@
       return;
     }
     context.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const imageData = canvas.toDataURL("image/jpeg", 0.82);
-    const image = new Image();
-    image.onload = () => {
-      if (image.width !== canvas.width || image.height !== canvas.height || !hasValidCapturedImage()) {
-        clearCapturedImage();
-        enrollmentStatus.textContent = "The captured image is invalid. Adjust the camera and try again.";
-        updateEnrollmentButtons();
-        return;
-      }
-      const captureFor = internChoice.value;
-      enrollmentStatus.textContent = "Checking the captured image for a clear face…";
-      const body = new URLSearchParams({
-        face_image: faceImageInput.value,
-        csrfmiddlewaretoken: form.querySelector('[name="csrfmiddlewaretoken"]').value,
-      });
-      fetch("{% url 'portal:coordinator_face_enrollment_preview' %}", {
-        method: "POST",
-        body,
-        headers: { "X-Requested-With": "XMLHttpRequest" },
-        credentials: "same-origin",
-      }).then(async (response) => {
-        const result = await response.json();
-        if (!response.ok || !result.valid) throw new Error(result.message || "The image did not pass face validation.");
-        if (captureFor !== internChoice.value || faceImageInput.value !== imageData) return;
-        capturedForIntern = captureFor;
-        validatedImage = imageData;
-        enrollmentStatus.textContent = result.message;
-        updateEnrollmentButtons();
-      }).catch((error) => {
-        if (captureFor !== internChoice.value || faceImageInput.value !== imageData) return;
-        clearCapturedImage();
-        enrollmentStatus.textContent = error.message || "The image could not be validated. Check your connection and try again.";
-        updateEnrollmentButtons();
-      });
-    };
-    image.onerror = () => {
-      clearCapturedImage();
-      enrollmentStatus.textContent = "The captured image could not be read. Try again.";
-      updateEnrollmentButtons();
-    };
-    faceImageInput.value = imageData;
-    image.src = imageData;
+    validateImageData(canvas.toDataURL("image/jpeg", 0.82));
   });
 
   form.addEventListener("submit", (event) => {

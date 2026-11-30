@@ -42,11 +42,12 @@
               {% if capture.location_reason %}<p class="capture-reason"><strong>Intern explanation:</strong> {{ capture.location_reason }}</p>{% endif %}
               <div class="capture-item-foot">
                 <span class="muted">{{ capture.get_review_status_display }}</span>
+                {% if capture.review_status == 'pending' and capture.face_status == 'near_match' %}<span class="status status-risk">Admin review required</span>{% endif %}
                 {% if capture.encrypted_image and capture.image_expires_at > now %}
                 <a class="button button-small button-secondary" href="{% url 'portal:attendance_face_capture_image' capture.pk %}" target="_blank" rel="noopener noreferrer">View capture</a>
                 {% elif capture.image_expires_at <= now %}<span class="muted">Image expired</span>{% else %}<span class="muted">No valid image</span>{% endif %}
               </div>
-              {% if capture.review_status == 'pending' %}
+              {% if capture.review_status == 'pending' and capture.face_status != 'near_match' %}
               <form method="post" action="{% url 'portal:review_attendance_face_capture' capture.pk %}" class="capture-actions">
                 {% csrf_token %}
                 <button class="button button-small button-primary" type="submit" name="action" value="approve">Approve {{ capture.get_event_display|lower }}</button>

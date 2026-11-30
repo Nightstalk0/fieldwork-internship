@@ -68,5 +68,28 @@
     });
   };
 
-  return { GeolocationFailure, getCurrentPosition, validatePosition };
+  const isValidWorksiteSubmission = ({ name, address, latitude, longitude, accuracy, maximumAccuracy }) => {
+    if (!String(name || "").trim() || !String(address || "").trim()) return false;
+    if (latitude === "" || latitude === null || latitude === undefined
+      || longitude === "" || longitude === null || longitude === undefined) return false;
+    const lat = Number(latitude);
+    const lon = Number(longitude);
+    if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lon) || lon < -180 || lon > 180) {
+      return false;
+    }
+    if (accuracy === "" || accuracy === null || accuracy === undefined) return true;
+    const reportedAccuracy = Number(accuracy);
+    const maximum = Number(maximumAccuracy);
+    return Number.isFinite(reportedAccuracy) && reportedAccuracy > 0
+      && Number.isFinite(maximum) && maximum > 0 && reportedAccuracy <= maximum;
+  };
+
+  const isFreshReading = (timestamp, now = Date.now(), maximumAgeMs = 30000) => (
+    Number.isFinite(timestamp)
+    && timestamp > 0
+    && timestamp - now <= maximumAgeMs
+    && now - timestamp <= maximumAgeMs
+  );
+
+  return { GeolocationFailure, getCurrentPosition, isFreshReading, isValidWorksiteSubmission, validatePosition };
 });
