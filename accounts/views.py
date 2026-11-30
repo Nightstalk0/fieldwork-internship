@@ -147,7 +147,13 @@ def _issue_contact_verification_code(user, *, request=None, target_email=None, i
         f"If you did not create this account, you can ignore this message.\n\nVerify your account: {verify_url}"
     )
     try:
-        sent_count = send_mail(subject, message, settings.DEFAULT_FROM_EMAIL, [email], fail_silently=False)
+        delivery_context = {
+            "workflow_stage": "contact_verification_resend" if is_resend else "contact_verification",
+            "attempt_id": secrets.token_hex(8),
+            "request_time": timezone.now().isoformat(),
+        }
+        with email_delivery_context(**delivery_context):
+            sent_count = send_mail(subject, message, settings.DEFAULT_FROM_EMAIL, [email], fail_silently=False)
         if sent_count != 1:
             raise OSError("Email provider did not confirm delivery.")
     except Exception:
@@ -209,13 +215,19 @@ def _issue_pending_registration_code(pending, *, request=None, target_email=None
         f"Continue registration: {verify_url}"
     )
     try:
-        sent_count = send_mail(
-            "Complete your Richwell Fieldwork registration",
-            message,
-            settings.DEFAULT_FROM_EMAIL,
-            [locked.email],
-            fail_silently=False,
-        )
+        delivery_context = {
+            "workflow_stage": "registration_verification_resend" if is_resend else "registration_verification",
+            "attempt_id": secrets.token_hex(8),
+            "request_time": timezone.now().isoformat(),
+        }
+        with email_delivery_context(**delivery_context):
+            sent_count = send_mail(
+                "Complete your Richwell Fieldwork registration",
+                message,
+                settings.DEFAULT_FROM_EMAIL,
+                [locked.email],
+                fail_silently=False,
+            )
         if sent_count != 1:
             raise OSError("Email provider did not confirm delivery.")
     except Exception:

@@ -560,6 +560,15 @@ class AccountFlowTests(TestCase):
         pending.refresh_from_db()
         self.assertEqual(pending.resend_count, 1)
         self.assertFalse(User.objects.filter(username="gas-register").exists())
+        resent_payload = json.loads(resend_urlopen.call_args.args[0].data.decode("utf-8"))
+        resent_code = re.search(r"\b(\d{6})\b", resent_payload["body"]).group(1)
+        verified = self.client.post(reverse("accounts:verify_contact"), {
+            "action": "verify", "email": pending.email, "code": resent_code,
+        })
+        self.assertRedirects(verified, reverse("portal:dashboard"), fetch_redirect_response=False)
+        user = User.objects.get(username="gas-register")
+        self.assertTrue(user.is_active)
+        self.assertIsNotNone(user.email_verified_at)
 
     @override_settings(
         EMAIL_BACKEND="accounts.email_backends.GoogleAppsScriptEmailBackend",
@@ -581,6 +590,19 @@ class AccountFlowTests(TestCase):
         self.assertEqual(payload["to"], user.email)
         self.assertEqual(payload["name"], "Fieldwork Internship Portal")
         self.assertTrue(PasswordResetCode.objects.filter(user=user, used_at__isnull=True).exists())
+        code = re.search(r"\b(\d{6})\b", payload["body"]).group(1)
+        verified = self.client.post(reverse("accounts:password_reset_verify"), {
+            "email": user.email, "code": code,
+        })
+        self.assertRedirects(verified, reverse("accounts:password_reset_confirm"))
+        reset = self.client.post(reverse("accounts:password_reset_confirm"), {
+            "new_password1": "Updated-Strong-Password-2026!",
+            "new_password2": "Updated-Strong-Password-2026!",
+        })
+        self.assertRedirects(reset, reverse("accounts:password_reset_success"))
+        user.refresh_from_db()
+        self.assertTrue(user.check_password("Updated-Strong-Password-2026!"))
+        self.assertTrue(self.client.login(username=user.username, password="Updated-Strong-Password-2026!"))
 
     @override_settings(
         GOOGLE_APPS_SCRIPT_URL="https://script.google.com/macros/s/test-deployment-id/exec",
@@ -649,6 +671,63 @@ class AccountFlowTests(TestCase):
         self.assertEqual(urlopen.call_count, 1)
         self.assertEqual(raised.exception.safe_detail, "provider request timed out")
         self.assertIn("provider_status=unavailable", " ".join(captured_logs.output))
+
+    @override_settings(
+        EMAIL_BACKEND="accounts.email_backends.GoogleAppsScriptEmailBackend",
+        EMAIL_PROVIDER="google_apps_script",
+        GOOGLE_APPS_SCRIPT_URL="https://script.google.com/macros/s/test-deployment-id/exec",
+        GOOGLE_APPS_SCRIPT_SECRET="test-script-secret",
+        DEFAULT_FROM_EMAIL="Fieldwork Internship Portal <fieldwork.internship.0@gmail.com>",
+    )
+    def test_registration_delivery_failure_logs_stage_and_keeps_pending_registration(self):
+        with self.assertLogs("accounts.email_backends", level="ERROR") as captured_logs:
+            with patch(
+                "urllib.request.urlopen",
+                return_value=self._google_script_response(b'{"ok":false,"error":"daily quota exceeded"}'),
+            ):
+                response = self._register_intern(username="gas-failure", email="gas-failure@example.test")
+
+        self.assertEqual(response.status_code, 302)
+        pending = PendingRegistration.objects.get(username="gas-failure")
+        self.assertIsNotNone(pending.code_hash)
+        self.assertFalse(User.objects.filter(username="gas-failure").exists())
+        logs = " ".join(captured_logs.output)
+        self.assertIn("workflow_stage=registration_verification", logs)
+        self.assertIn("provider_status=200", logs)
+        self.assertIn("email quota is exhausted", logs)
+        self.assertNotIn("test-script-secret", logs)
+        self.assertNotIn("gas-failure@example.test", logs)
+
+    @override_settings(
+        EMAIL_BACKEND="accounts.email_backends.GoogleAppsScriptEmailBackend",
+        EMAIL_DELIVERY_CONFIGURED=True,
+        EMAIL_PROVIDER="google_apps_script",
+        GOOGLE_APPS_SCRIPT_URL="https://script.google.com/macros/s/test-deployment-id/exec",
+        GOOGLE_APPS_SCRIPT_SECRET="test-script-secret",
+        DEFAULT_FROM_EMAIL="Fieldwork Internship Portal <fieldwork.internship.0@gmail.com>",
+    )
+    def test_forgot_password_delivery_failure_logs_stage_without_claiming_delivery(self):
+        user = User.objects.create_user(
+            username="gas-failure-reset", email="gas-failure-reset@example.test", password="Initial-Password-927!",
+        )
+        with self.assertLogs("accounts.email_backends", level="ERROR") as captured_logs:
+            with patch(
+                "urllib.request.urlopen",
+                return_value=self._google_script_response(b'{"ok":false,"error":"invalid secret"}'),
+            ):
+                response = self.client.post(
+                    reverse("accounts:password_reset"), {"email": user.email}, follow=True,
+                )
+
+        self.assertContains(response, "If an active account matches that email")
+        code = PasswordResetCode.objects.get(user=user)
+        self.assertIsNotNone(code.used_at)
+        logs = " ".join(captured_logs.output)
+        self.assertIn("workflow_stage=password_recovery", logs)
+        self.assertIn("provider_status=200", logs)
+        self.assertIn("rejected the configured secret", logs)
+        self.assertNotIn("test-script-secret", logs)
+        self.assertNotIn("gas-failure-reset@example.test", logs)
 
     def test_coordinator_role_displays_as_admin_without_changing_its_stored_value(self):
         coordinator = User.objects.create_user(

@@ -189,7 +189,10 @@ class BaseHttpEmailBackend(BaseEmailBackend):
             except (TimeoutError, socket.timeout) as exc:
                 error = EmailDeliveryError(_network_error_detail(exc))
             except EmailDeliveryError as exc:
-                error = exc
+                error = EmailDeliveryError(
+                    exc.safe_detail,
+                    status_code=exc.status_code if exc.status_code is not None else status_code,
+                )
             except OSError:
                 # Avoid logging exception text from lower-level libraries, which can
                 # include request data or other environment-specific details.
