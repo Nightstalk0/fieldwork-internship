@@ -881,6 +881,9 @@ class AccountFlowTests(TestCase):
         user.refresh_from_db()
         self.assertFalse(user.check_password("Initial-Password-927!"))
         self.assertTrue(user.check_password("Updated-Strong-Password-2026!"))
+        self.assertTrue(self.client.login(username=user.username, password="Updated-Strong-Password-2026!"))
+        self.client.logout()
+        self.assertFalse(self.client.login(username=user.username, password="Initial-Password-927!"))
         record.refresh_from_db()
         self.assertIsNotNone(record.used_at)
 
@@ -959,7 +962,7 @@ class AccountFlowTests(TestCase):
             {"action": "resend", "email": "resend@example.test"},
             follow=True,
         )
-        self.assertContains(too_soon, "Please wait")
+        self.assertContains(too_soon, "If an active account matches that email")
         self.assertEqual(len(mail.outbox), 1)
 
         PasswordResetCode.objects.filter(user=user).update(
@@ -970,7 +973,8 @@ class AccountFlowTests(TestCase):
             {"action": "resend", "email": "resend@example.test"},
             follow=True,
         )
-        self.assertContains(resent, "new 6-digit verification code")
+        self.assertContains(resent, "If an active account matches that email")
+        self.assertNotContains(resent, "a new 6-digit verification code has been sent")
         self.assertEqual(len(mail.outbox), 2)
         second_code = re.search(r"\b(\d{6})\b", mail.outbox[1].body).group(1)
 
@@ -1000,12 +1004,34 @@ class AccountFlowTests(TestCase):
             failed_send = self.client.post(
                 reverse("accounts:password_reset"),
                 {"email": "smtp@example.test"},
+                follow=True,
             )
         self.assertEqual(failed_send.status_code, 200)
-        self.assertContains(failed_send, "We could not send the verification email right now.")
+        self.assertContains(failed_send, "If an active account matches that email")
+        self.assertNotContains(failed_send, "We could not send the verification email")
         self.assertFalse(
             PasswordResetCode.objects.filter(email="smtp@example.test", used_at__isnull=True).exists()
         )
+
+    def test_forgot_password_unconfigured_delivery_does_not_issue_code_or_claim_delivery(self):
+        user = User.objects.create_user(
+            username="unconfigured-reset",
+            email="unconfigured-reset@example.test",
+            password="Initial-Password-927!",
+        )
+        with override_settings(EMAIL_DELIVERY_CONFIGURED=False), patch("accounts.views.send_mail") as send_mail_mock:
+            response = self.client.post(
+                reverse("accounts:password_reset"),
+                {"email": user.email},
+                follow=True,
+            )
+
+        self.assertRedirects(response, reverse("accounts:password_reset_verify"))
+        self.assertContains(response, "If an active account matches that email")
+        self.assertNotContains(response, "verification code has been sent")
+        self.assertFalse(PasswordResetCode.objects.filter(user=user).exists())
+        self.assertEqual(len(mail.outbox), 0)
+        send_mail_mock.assert_not_called()
 
     def test_company_registration_renders_cascading_psgc_dropdowns_in_order(self):
         response = self.client.get(reverse("accounts:company_register"))

@@ -50,6 +50,10 @@ PASSWORD_RESET_SESSION_KEYS = (
 CONTACT_VERIFICATION_USER_SESSION_KEY = "contact_verification_user_id"
 CONTACT_VERIFICATION_DELIVERY_SESSION_KEY = "contact_verification_delivery_status"
 PENDING_REGISTRATION_SESSION_KEY = "pending_registration_id_v2"
+PASSWORD_RESET_GENERIC_MESSAGE = (
+    "If an active account matches that email, a valid recovery code will be available if email delivery succeeds. "
+    "Enter the latest code you receive. For privacy, this page does not confirm whether an account exists."
+)
 
 
 def _registration_email_is_available(email, *, user=None, pending=None):
@@ -633,6 +637,10 @@ def _find_reset_user(email):
 
 
 def _send_password_reset_code(user):
+    if not settings.EMAIL_DELIVERY_CONFIGURED:
+        LOGGER.warning("Password reset email delivery is not configured.")
+        return "unconfigured", None
+
     now = timezone.now()
     with transaction.atomic():
         locked_user = User.objects.select_for_update().get(pk=user.pk)
@@ -682,17 +690,8 @@ def password_reset_request(request):
         request.session["password_reset_email"] = email
         user = _find_reset_user(email)
         if user:
-            status, _ = _send_password_reset_code(user)
-            if status == "error":
-                messages.error(
-                    request,
-                    "We could not send the verification email right now. Please try again later.",
-                )
-                return render(request, "accounts/password_reset_request.html", {"form": form})
-        messages.info(
-            request,
-            "If an active account matches that email, a 6-digit verification code has been sent.",
-        )
+            _send_password_reset_code(user)
+        messages.info(request, PASSWORD_RESET_GENERIC_MESSAGE)
         return redirect("accounts:password_reset_verify")
     return render(request, "accounts/password_reset_request.html", {"form": form})
 
@@ -712,23 +711,8 @@ def password_reset_verify(request):
         request.session["password_reset_email"] = resend_email
         user = _find_reset_user(resend_email)
         if user:
-            status, _ = _send_password_reset_code(user)
-            if status == "cooldown":
-                messages.info(
-                    request,
-                    f"Please wait {PasswordResetCode.RESEND_COOLDOWN_SECONDS} seconds before requesting another code.",
-                )
-                return redirect("accounts:password_reset_verify")
-            if status == "error":
-                messages.error(
-                    request,
-                    "We could not send the verification email right now. Please try again later.",
-                )
-                return redirect("accounts:password_reset_verify")
-        messages.success(
-            request,
-            "If an active account matches that email, a new 6-digit verification code has been sent.",
-        )
+            _send_password_reset_code(user)
+        messages.info(request, PASSWORD_RESET_GENERIC_MESSAGE)
         return redirect("accounts:password_reset_verify")
 
     form = PasswordResetVerifyForm(
